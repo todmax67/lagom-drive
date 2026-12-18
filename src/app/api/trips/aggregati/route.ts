@@ -15,7 +15,8 @@ import { marchiaGuide } from '@/lib/viaggi-fusione';
 
 const FUSO = 'Europe/Rome';
 const MAX_SETTIMANE = 10;
-const MAX_MESI = 12;
+// 13: l'anno intero più lo stesso mese dell'anno prima, per il confronto
+const MAX_MESI = 13;
 
 const MESI_BREVI = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
 

@@ -8,9 +8,11 @@ import { accessTokenValido } from '@/lib/rinnovo-token';
 import {
   aggiungiVin,
   elencoVin,
+  grantMorto,
   leggiStato,
   leggiToken,
   scriviStato,
+  segnaGrantMorto,
   statoCaldoAttivo,
   type StatoCron,
 } from '@/lib/stato-caldo';
@@ -122,9 +124,11 @@ function statoDopoGiro(
  * pretesa atomica sulla riga fa sì che cron, telefono e PC non spendano mai
  * lo stesso refresh token in due. Qui resta solo la traduzione dell'esito.
  */
-async function rinnovaToken(session: { userId: string }): Promise<string | null> {
+async function rinnovaToken(
+  session: { userId: string }
+): Promise<{ accessToken: string } | { accessToken: null; permanente: boolean }> {
   const esito = await accessTokenValido(session.userId);
-  return esito.ok ? esito.accessToken : null;
+  return esito.ok ? { accessToken: esito.accessToken } : { accessToken: null, permanente: esito.permanente };
 }
 
 export async function GET(request: Request) {
@@ -223,11 +227,22 @@ export async function GET(request: Request) {
 
       // Il token si rinnova attraverso rinnovaToken, che conosce la corsa fra
       // i due scheduler. null significa refresh davvero fallito.
-      const accessToken = await rinnovaToken(session);
-      if (accessToken === null) {
+      // Un grant già dichiarato morto non si ritenta a ogni giro: resta un
+      // fallimento a tutti gli effetti (conta per l'allarme), ma senza
+      // chiamare l'IdP finché il segno non scade o un login lo cancella.
+      if (caldo && (await grantMorto(session.userId).catch(() => false))) {
+        results.push({ userId: session.userId, status: 'refresh_failed', grant: 'morto' });
+        continue;
+      }
+      const token = await rinnovaToken(session);
+      if (token.accessToken === null) {
+        if (caldo && token.permanente) {
+          await segnaGrantMorto(session.userId).catch(() => undefined);
+        }
         results.push({ userId: session.userId, status: 'refresh_failed' });
         continue;
       }
+      const accessToken = token.accessToken;
 
       // LA SONDA LEGGERA. Dove prima si saltava a scatola chiusa, ora si spende
       // UNA sola chiamata per chiedere se è cambiato qualcosa.

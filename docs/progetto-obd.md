@@ -289,6 +289,15 @@ e il telefono intanto si ricarica. **Criterio di attivazione**: quando il gesto
 dell'USB verrà dimenticato abbastanza spesso da costare più dello studio del
 comportamento BLE di Android a schermo spento.
 
+**Avvio automatico (dicembre 2026).** Deciso dall'utente: il dongle resta
+sempre inserito (la 12V al mattino sta a 13 V, nessun consumo che preoccupi) e
+l'auto dorme quasi sempre in garage, a casa o al lavoro, quindi il pairing
+debole del Vgate è un rischio accettato. Il segnale di partenza è il Bluetooth
+dell'**auto**, non il dongle (che sarebbe "presente" anche in garage): il guscio
+associa l'impianto dell'auto come dispositivo compagno (Android 13+), e a ogni
+accensione `AutoAvvioService` apre la pagina OBD col presidio. Il resto è il
+presidio di sempre: aggancio, registrazione, auto-stop a bus muto.
+
 ## 6. Il collante dati (tocchi di schema, concettuali)
 
 - Arricchimenti di viaggi e sessioni come **strato separato** dai rilevatori
@@ -328,6 +337,14 @@ Il Lab (ipotesi/esperimenti) evolve in parallelo con la chat di decodifica.
   risveglio, e ogni sonda costa un po' di 12V.
 - **Web Bluetooth è Android/Chrome**: un cambio di telefono cambia il piano.
 - **La PWA va ricaricata dopo i deploy** (mitigata da 5.2, ma resta vera).
+- **Quota di calcolo di Neon** (piano gratuito, 100 CU-ore/mese): il 18/12/2026
+  è finita perché il cron teneva il database sempre sveglio. Da allora lo stato
+  caldo (VIN, token, ultimo stato) vive su Upstash Redis e Neon si sveglia solo
+  per i giri pieni; un avviso in dashboard scatta al 70%. Qualunque query
+  aggiunta al giro della sonda riapre il problema.
+- **Volvo ID su Keycloak** (dal 18/12/2026): `offline_access` non è assegnabile
+  dal portale, quindi il refresh token segue la sessione SSO. Se la raccolta
+  cade con `invalid_grant` senza motivo apparente, la causa è probabilmente qui.
 
 ## 10. Glossario
 

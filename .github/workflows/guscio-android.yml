@@ -1,0 +1,122 @@
+# Il guscio Android su Google Play, canale di test interno.
+#
+# A ogni merge che tocca il guscio (android/, la configurazione Capacitor, le
+# dipendenze) compila l'app, la firma con la chiave di caricamento e la manda
+# al test interno di Play: il telefono si aggiorna da solo dal Play Store, senza
+# reinstallare l'APK a mano. Il test interno non passa dalla revisione di
+# Google e lo vedono solo gli indirizzi scelti nella console.
+#
+# Il contenuto web NON passa di qui: il guscio carica il deploy Vercel, quindi
+# le modifiche alle pagine arrivano col deploy come sempre. Questa Action serve
+# solo quando cambia la parte nativa (plugin, manifest, permessi).
+#
+# Configurazione una tantum e primo caricamento: docs/guscio-play.md.
+#
+# Secrets:
+#   ANDROID_KEYSTORE_BASE64    la chiave di caricamento (.jks) in base64
+#   ANDROID_KEYSTORE_PASSWORD  password del keystore
+#   ANDROID_KEY_ALIAS          alias della chiave
+#   ANDROID_KEY_PASSWORD       password della chiave
+#   PLAY_SERVICE_ACCOUNT_JSON  facoltativo: senza, il bundle firmato resta
+#                              scaricabile dalla pagina della run e si carica
+#                              a mano (serve comunque per il primo caricamento)
+
+name: Guscio Android
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'capacitor.config.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/guscio-android.yml'
+  # Sulle PR compila e basta: è la prova che la parte nativa regge, prima
+  # del merge. Niente firma obbligatoria e niente Play.
+  pull_request:
+    paths:
+      - 'android/**'
+      - 'capacitor.config.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/guscio-android.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: guscio-android
+  cancel-in-progress: false
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CON_PLAY: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
+      CON_CHIAVE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+      LAGOM_VERSION_NAME: 1.0.${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Chiave di caricamento presente?
+        if: env.CON_CHIAVE != 'true' && github.event_name != 'pull_request'
+        run: |
+          echo "::error::Manca il secret ANDROID_KEYSTORE_BASE64: vedi docs/guscio-play.md"
+          exit 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # Copia configurazione e plugin nel progetto Android, come sul Mac
+      - run: npx cap sync android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      # 100 + numero della run: sempre crescente, e sopra qualunque versione
+      # installata a mano finora (che aveva versionCode 1)
+      - name: Versione
+        run: echo "LAGOM_VERSION_CODE=$((100 + ${{ github.run_number }}))" >> "$GITHUB_ENV"
+
+      - name: Chiave di firma
+        if: env.CON_CHIAVE == 'true'
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > "$RUNNER_TEMP/lagom-upload.jks"
+          echo "LAGOM_KEYSTORE=$RUNNER_TEMP/lagom-upload.jks" >> "$GITHUB_ENV"
+
+      - name: Bundle firmato
+        working-directory: android
+        env:
+          LAGOM_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          LAGOM_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          LAGOM_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon bundleRelease
+
+      - uses: actions/upload-artifact@v4
+        if: env.CON_CHIAVE == 'true'
+        with:
+          name: lagom-drive-${{ env.LAGOM_VERSION_NAME }}
+          path: android/app/build/outputs/bundle/release/app-release.aab
+          retention-days: 30
+
+      - name: Test interno di Play
+        if: env.CON_PLAY == 'true' && env.CON_CHIAVE == 'true' && github.event_name != 'pull_request'
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: it.bluspose.lagomdrive
+          releaseFiles: android/app/build/outputs/bundle/release/app-release.aab
+          track: internal
+          status: completed
+
+      - name: Chiave via
+        if: always()
+        run: rm -f "$RUNNER_TEMP/lagom-upload.jks"

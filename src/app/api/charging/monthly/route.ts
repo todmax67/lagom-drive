@@ -30,8 +30,14 @@ export async function GET() {
   }>();
 
   for (const s of sessions) {
-    const date = new Date(s.startedAt);
-    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+    // Il mese è quello di calendario a Roma, come negli aggregati viaggi: col
+    // fuso del server (UTC) una ricarica partita dopo le 23 dell'ultimo giorno
+    // finiva nel mese successivo
+    const key = new Date(s.startedAt)
+      .toLocaleDateString('sv-SE', { timeZone: 'Europe/Rome' })
+      .slice(0, 7);
+    const [anno, mese] = key.split('-').map(Number);
+    const date = new Date(anno, mese - 1, 15);
     
     if (!monthlyMap.has(key)) {
       monthlyMap.set(key, {

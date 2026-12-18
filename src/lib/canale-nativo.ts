@@ -244,3 +244,38 @@ export async function collegaNativo(
     servizi,
   };
 }
+
+/**
+ * L'avvio automatico del guscio: associata l'auto, il sistema apre la pagina
+ * del presidio a ogni accensione (AutoAvvioService). null sul web puro e nei
+ * gusci compilati prima di questa funzione: lì il plugin non esiste.
+ */
+export type StatoAutoAvvio = { supportato: boolean; associata: boolean; nome: string | null };
+
+function pluginAutoAvvio() {
+  return (window as unknown as FinestraCapacitor).Capacitor?.Plugins?.AutoAvvio;
+}
+
+export async function autoAvvioStato(): Promise<StatoAutoAvvio | null> {
+  const plugin = pluginAutoAvvio();
+  if (!plugin?.stato) return null;
+  try {
+    const r = (await plugin.stato({})) as unknown as Partial<StatoAutoAvvio>;
+    return { supportato: !!r?.supportato, associata: !!r?.associata, nome: r?.nome ?? null };
+  } catch {
+    return null;
+  }
+}
+
+/** Apre il dialogo di sistema: si sceglie il Bluetooth dell'auto. Lancia se fallisce. */
+export async function autoAvvioAssocia(): Promise<StatoAutoAvvio> {
+  const plugin = pluginAutoAvvio();
+  if (!plugin?.associa) throw new Error('Guscio senza avvio automatico: va aggiornata l’app Android');
+  const r = (await plugin.associa({})) as unknown as Partial<StatoAutoAvvio>;
+  return { supportato: true, associata: !!r?.associata, nome: r?.nome ?? null };
+}
+
+export async function autoAvvioDissocia(): Promise<void> {
+  const plugin = pluginAutoAvvio();
+  if (plugin?.dissocia) await plugin.dissocia({});
+}

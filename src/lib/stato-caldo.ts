@@ -105,3 +105,24 @@ export type StatoCron = {
 
 export const leggiStato = (vin: string) => leggiJson<StatoCron>(`lagom:stato:${vin}`);
 export const scriviStato = (vin: string, s: StatoCron) => scriviJson(`lagom:stato:${vin}`, s);
+
+// --- Grant morti --------------------------------------------------------------
+
+/**
+ * Un VIN il cui refresh token Volvo ha risposto 4xx non guarisce da solo: serve
+ * un login di chi possiede l'auto. Riprovare a ogni chiamata del cron (ogni due
+ * minuti, da due scheduler) spende solo chiamate all'IdP e riempie i log di
+ * errori identici. Il segno scade dopo un'ora, così un ritentativo all'ora
+ * resta, e il login lo cancella subito.
+ */
+export async function segnaGrantMorto(vin: string): Promise<void> {
+  await comando('SET', `lagom:grant-morto:${vin}`, String(Date.now()), 'EX', 3600);
+}
+
+export async function grantMorto(vin: string): Promise<boolean> {
+  return (await comando<string | null>('GET', `lagom:grant-morto:${vin}`)) !== null;
+}
+
+export async function cancellaGrantMorto(vin: string): Promise<void> {
+  await comando('DEL', `lagom:grant-morto:${vin}`);
+}
