@@ -328,6 +328,14 @@ Il Lab (ipotesi/esperimenti) evolve in parallelo con la chat di decodifica.
   risveglio, e ogni sonda costa un po' di 12V.
 - **Web Bluetooth è Android/Chrome**: un cambio di telefono cambia il piano.
 - **La PWA va ricaricata dopo i deploy** (mitigata da 5.2, ma resta vera).
+- **Quota di calcolo di Neon** (piano gratuito, 100 CU-ore/mese): il 18/12/2026
+  è finita perché il cron teneva il database sempre sveglio. Da allora lo stato
+  caldo (VIN, token, ultimo stato) vive su Upstash Redis e Neon si sveglia solo
+  per i giri pieni; un avviso in dashboard scatta al 70%. Qualunque query
+  aggiunta al giro della sonda riapre il problema.
+- **Volvo ID su Keycloak** (dal 18/12/2026): `offline_access` non è assegnabile
+  dal portale, quindi il refresh token segue la sessione SSO. Se la raccolta
+  cade con `invalid_grant` senza motivo apparente, la causa è probabilmente qui.
 
 ## 10. Glossario
 

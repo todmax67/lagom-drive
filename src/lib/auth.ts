@@ -156,6 +156,7 @@ export const config: NextAuthConfig = {
                 expiresAt: account.expires_at as number,
               }),
               caldo.aggiungiVin(vin),
+              caldo.cancellaGrantMorto(vin),
             ]).catch(err => console.error('Login: Redis non aggiornato:', err));
           }
         }
