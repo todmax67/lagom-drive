@@ -5,6 +5,117 @@ import { processSnapshot } from '@/lib/charging-detector';
 import { processTrip } from '@/lib/trip-detector';
 import { arricchisciViaggiRecenti } from '@/lib/accoppiatore';
 import { accessTokenValido } from '@/lib/rinnovo-token';
+import {
+  aggiungiVin,
+  elencoVin,
+  leggiStato,
+  leggiToken,
+  scriviStato,
+  statoCaldoAttivo,
+  type StatoCron,
+} from '@/lib/stato-caldo';
+
+// Soglie di età minima dell'ultimo giro pieno prima di ripollare Volvo per
+// intero. Sotto la soglia risponde la sonda (una chiamata, nessuna scrittura).
+//
+// Spina inserita e auto ferma a lungo salgono a 40 minuti: sono gli stati in
+// cui l'auto passa la notte, e ogni giro pieno sveglia Neon per almeno cinque
+// minuti. La sonda gira comunque a ogni chiamata e fa scattare il giro pieno
+// appena cambiano livello, carica o spina, quindi l'inizio di una ricarica o
+// di un viaggio si vede come prima. 40 sta sotto i 45 di RACCOLTA_FERMA_MIN e
+// di RaccoltaFerma.tsx: un'auto ferma non deve sembrare un guasto.
+const MIN_AGE_MS = {
+  charging: 2 * 60 * 1000,    // ricarica in corso: precisione curva
+  moving: 2 * 60 * 1000,      // guida: precisione trip
+  plugged: 40 * 60 * 1000,    // spina inserita, non carica: la sonda aspetta l'avvio
+  idleRecent: 5 * 60 * 1000,  // fermo da poco
+  idleLong: 40 * 60 * 1000,   // fermo da >30min
+};
+type Modo = keyof typeof MIN_AGE_MS;
+const IDLE_LONG_MS = 30 * 60 * 1000;
+const MIN_MOVE_KM = 0.2;
+
+type Ultimo = { level: number; isCharging: boolean; isConnected: boolean };
+type Cadenza = { ultimo: Ultimo | null; mode: Modo; minAge: number; ageMs: number };
+
+/** La cadenza dallo stato caldo: nessuna query a Neon. */
+function cadenzaDaStato(st: StatoCron): Cadenza {
+  const ageMs = Date.now() - st.ultimoGiroPieno;
+  const wasMoving =
+    st.odometer !== null && st.prevOdometer !== null && st.odometer - st.prevOdometer >= MIN_MOVE_KM;
+  let mode: Modo = 'idleRecent';
+  if (st.isCharging) mode = 'charging';
+  else if (wasMoving) mode = 'moving';
+  else if (st.isConnected) mode = 'plugged';
+  else {
+    const fermaDaMs = st.ultimoMovimento ? Date.now() - st.ultimoMovimento : Number.POSITIVE_INFINITY;
+    if (fermaDaMs > IDLE_LONG_MS) mode = 'idleLong';
+  }
+  return { ultimo: st, mode, minAge: MIN_AGE_MS[mode], ageMs };
+}
+
+/**
+ * La cadenza da Neon, come si è sempre fatto. Serve quando Redis manca o non
+ * ha ancora lo stato di questo VIN, e restituisce anche lo stato con cui
+ * seminarlo.
+ */
+async function cadenzaDaNeon(userId: string): Promise<Cadenza & { seme: StatoCron | null }> {
+  // Solo campioni del cron: quelli della dashboard li scrive chi sta
+  // guardando, e azzererebbero quest'orologio — con la PWA aperta il cron
+  // salterebbe ogni giro, e un guasto al refresh resterebbe invisibile
+  // proprio mentre qualcuno è lì a poterlo vedere. È successo: due ore e
+  // mezza di refresh falliti mascherate da "skipped" a ogni apertura.
+  const last2 = await prisma.batterySnapshot.findMany({
+    where: { userId, odometer: { not: null }, source: 'cron' },
+    orderBy: { createdAt: 'desc' },
+    take: 2,
+  });
+  const lastSnap = last2[0];
+  if (!lastSnap) {
+    return { ultimo: null, mode: 'idleRecent', minAge: 0, ageMs: Number.POSITIVE_INFINITY, seme: null };
+  }
+  // Quanto è ferma l'auto va misurato sull'odometro, non sull'età
+  // dell'ultimo snapshot: quella resta sempre sotto idleRecent perché
+  // è il polling stesso a tenerla bassa, e idleLong non scatterebbe mai.
+  const lastMove =
+    lastSnap.odometer !== null
+      ? await prisma.batterySnapshot.findFirst({
+          where: { userId, odometer: { not: null, lt: lastSnap.odometer } },
+          orderBy: { createdAt: 'desc' },
+          select: { createdAt: true },
+        })
+      : null;
+  const seme: StatoCron = {
+    level: lastSnap.level,
+    isCharging: lastSnap.isCharging,
+    isConnected: lastSnap.isConnected,
+    odometer: lastSnap.odometer,
+    prevOdometer: last2[1]?.odometer ?? null,
+    ultimoGiroPieno: lastSnap.createdAt.getTime(),
+    ultimoMovimento: lastMove ? lastMove.createdAt.getTime() : null,
+  };
+  return { ...cadenzaDaStato(seme), seme };
+}
+
+/** Lo stato dopo un giro pieno: quello che la sonda confronterà la prossima volta. */
+function statoDopoGiro(
+  prima: StatoCron | null,
+  battery: Ultimo,
+  odometer: number | null
+): StatoCron {
+  const adesso = Date.now();
+  const odoPrima = prima?.odometer ?? null;
+  const salito = odometer !== null && odoPrima !== null && odometer > odoPrima;
+  return {
+    level: battery.level,
+    isCharging: battery.isCharging,
+    isConnected: battery.isConnected,
+    odometer: odometer ?? odoPrima,
+    prevOdometer: odometer !== null ? odoPrima : (prima?.prevOdometer ?? null),
+    ultimoGiroPieno: adesso,
+    ultimoMovimento: salito ? adesso : (prima?.ultimoMovimento ?? null),
+  };
+}
 
 /**
  * Il rinnovo passa dall'unico rinnovatore (src/lib/rinnovo-token.ts): la
@@ -23,6 +134,26 @@ export async function GET(request: Request) {
   }
 
   try {
+  // Con lo stato caldo il giro tipico non tocca Neon: niente sveglia
+  // preventiva, il database si connette da sé solo se serve un giro pieno.
+  let caldo = statoCaldoAttivo();
+  let sessions: { userId: string }[] = [];
+  if (caldo) {
+    try {
+      let vin = await elencoVin();
+      if (vin.length === 0) {
+        // Prima chiamata dopo l'attivazione: l'elenco si semina da Neon una volta
+        vin = (await prisma.userSession.findMany({ select: { userId: true } })).map(r => r.userId);
+        await aggiungiVin(...vin);
+      }
+      sessions = vin.map(userId => ({ userId }));
+    } catch (err) {
+      console.error('Cron: Redis non disponibile, giro su Neon:', err);
+      caldo = false;
+    }
+  }
+
+  if (!caldo) {
   // Sveglia Neon con retry progressivo. Sta dentro il try: anche un $connect
   // che lancia deve uscire come 200 in allarme, non come 500 di Vercel.
   await prisma.$connect();
@@ -55,68 +186,39 @@ export async function GET(request: Request) {
         timestamp: new Date().toISOString(),
       });
     }
-  const sessions = await prisma.userSession.findMany();
+    sessions = await prisma.userSession.findMany();
+  }
   const results = [];
-
-  // Soglie di età minima dell'ultimo snapshot prima di ripollare Volvo.
-  // Il cron esterno gira ogni 2min: qui decidiamo se onorare il poll o saltarlo.
-  const MIN_AGE_MS = {
-    charging: 2 * 60 * 1000,   // ricarica in corso: precisione curva
-    moving: 2 * 60 * 1000,     // guida: precisione trip
-    plugged: 5 * 60 * 1000,    // spina inserita, non carica: aspetta start
-    idleRecent: 5 * 60 * 1000, // fermo da poco
-    idleLong: 15 * 60 * 1000,  // fermo da >30min
-  };
-  const IDLE_LONG_MS = 30 * 60 * 1000;
-  const MIN_MOVE_KM = 0.2;
+  // L'ultimo giro pieno di ogni VIN, per la salute della raccolta senza query
+  const ultimiGiri: number[] = [];
 
   for (const session of sessions) {
     try {
-      // Adaptive polling: decide se saltare in base allo stato precedente.
-      // Solo campioni del cron: quelli della dashboard li scrive chi sta
-      // guardando, e azzererebbero quest'orologio — con la PWA aperta il cron
-      // salterebbe ogni giro, e un guasto al refresh resterebbe invisibile
-      // proprio mentre qualcuno è lì a poterlo vedere. È successo: due ore e
-      // mezza di refresh falliti mascherate da "skipped" a ogni apertura.
-      const last2 = await prisma.batterySnapshot.findMany({
-        where: { userId: session.userId, odometer: { not: null }, source: 'cron' },
-        orderBy: { createdAt: 'desc' },
-        take: 2,
-      });
-      const lastSnap = last2[0];
-      let minAge = 0;
-      let mode: keyof typeof MIN_AGE_MS = 'idleRecent';
-      let ageMs = Number.POSITIVE_INFINITY;
-      if (lastSnap) {
-        ageMs = Date.now() - lastSnap.createdAt.getTime();
-        const prevOdo = last2[1]?.odometer ?? null;
-        const wasMoving =
-          prevOdo !== null &&
-          lastSnap.odometer !== null &&
-          lastSnap.odometer - prevOdo >= MIN_MOVE_KM;
-
-        minAge = MIN_AGE_MS.idleRecent;
-        if (lastSnap.isCharging) { minAge = MIN_AGE_MS.charging; mode = 'charging'; }
-        else if (wasMoving) { minAge = MIN_AGE_MS.moving; mode = 'moving'; }
-        else if (lastSnap.isConnected) { minAge = MIN_AGE_MS.plugged; mode = 'plugged'; }
-        else if (lastSnap.odometer !== null) {
-          // Quanto è ferma l'auto va misurato sull'odometro, non sull'età
-          // dell'ultimo snapshot: quella resta sempre sotto idleRecent perché
-          // è il polling stesso a tenerla bassa, e idleLong non scatterebbe mai.
-          const lastMove = await prisma.batterySnapshot.findFirst({
-            where: {
-              userId: session.userId,
-              odometer: { not: null, lt: lastSnap.odometer },
-            },
-            orderBy: { createdAt: 'desc' },
-            select: { createdAt: true },
-          });
-          const stationaryMs = lastMove
-            ? Date.now() - lastMove.createdAt.getTime()
-            : Number.POSITIVE_INFINITY;
-          if (stationaryMs > IDLE_LONG_MS) { minAge = MIN_AGE_MS.idleLong; mode = 'idleLong'; }
-        }
-
+      // Adaptive polling: decide la cadenza dallo stato precedente. Dallo
+      // stato caldo se c'è, altrimenti da Neon (che poi lo semina).
+      const statoPrima = caldo ? await leggiStato(session.userId).catch(() => null) : null;
+      const daNeon = statoPrima ? null : await cadenzaDaNeon(session.userId);
+      const base: StatoCron | null = statoPrima ?? daNeon?.seme ?? null;
+      const { ultimo: lastSnap, mode, minAge, ageMs } = statoPrima
+        ? cadenzaDaStato(statoPrima)
+        : daNeon!;
+      if (caldo && !statoPrima) {
+        // Si semina sempre, anche un VIN senza snapshot del cron: altrimenti
+        // ogni chiamata ripeterebbe le query e Neon non dormirebbe mai. Il
+        // segnaposto ha un giro pieno all'epoca zero, quindi forza un giro
+        // pieno al primo token valido e non fa mai rispondere la sonda.
+        await scriviStato(
+          session.userId,
+          daNeon?.seme ?? {
+            level: -1,
+            isCharging: false,
+            isConnected: false,
+            odometer: null,
+            prevOdometer: null,
+            ultimoGiroPieno: 0,
+            ultimoMovimento: null,
+          }
+        ).catch(() => undefined);
       }
 
       // Il token si rinnova attraverso rinnovaToken, che conosce la corsa fra
@@ -152,6 +254,7 @@ export async function GET(request: Request) {
         if (!cambiato) {
           console.log(`Sonda userId ${session.userId}: nulla di nuovo (mode=${mode}, ageMs=${ageMs})`);
           results.push({ userId: session.userId, status: 'sonda', mode });
+          if (base) ultimiGiri.push(base.ultimoGiroPieno);
           continue;
         }
         console.log(
@@ -173,6 +276,21 @@ export async function GET(request: Request) {
 
       // Processa snapshot ricarica
       await processSnapshot(battery, session.userId, odometer ?? undefined, 'cron');
+
+      ultimiGiri.push(Date.now());
+      if (caldo) {
+        await scriviStato(session.userId, statoDopoGiro(base, battery, odometer)).catch(err =>
+          console.error('Cron: stato caldo non salvato:', err)
+        );
+        // Neon è già sveglio per lo snapshot: è il momento di allineare la
+        // copia di riserva dei token, che il rinnovatore su Redis non tocca.
+        const t = await leggiToken(session.userId).catch(() => null);
+        if (t) {
+          await prisma.userSession
+            .update({ where: { userId: session.userId }, data: { ...t, lastSeen: new Date() } })
+            .catch(err => console.error('Cron: copia token su Neon non riuscita:', err));
+        }
+      }
 
       // Senza odometro non si può calcolare nessun delta: saltare è l'unica
       // opzione corretta, il ciclo successivo riprende con un dato valido.
@@ -226,13 +344,20 @@ export async function GET(request: Request) {
   // chi sta guardando, e contarli qui maschererebbe proprio il guasto da
   // segnalare — con la PWA aperta su un tab, l'allarme non partirebbe mai.
   // Stessa scelta, e stessa ragione, di RaccoltaFerma.tsx.
-  const ultimoSnapshot = await prisma.batterySnapshot.findFirst({
-    where: { source: 'cron' },
-    orderBy: { createdAt: 'desc' },
-    select: { createdAt: true },
-  });
-  const fermoDaMin = ultimoSnapshot
-    ? Math.round((Date.now() - ultimoSnapshot.createdAt.getTime()) / 60000)
+  // Con lo stato caldo l'età dell'ultimo dato è già in mano, senza query; il
+  // percorso su Neon resta per quando Redis manca.
+  let ultimoCronMs: number | null =
+    caldo && ultimiGiri.length > 0 ? Math.max(...ultimiGiri) : null;
+  if (ultimoCronMs === null) {
+    const ultimoSnapshot = await prisma.batterySnapshot.findFirst({
+      where: { source: 'cron' },
+      orderBy: { createdAt: 'desc' },
+      select: { createdAt: true },
+    });
+    ultimoCronMs = ultimoSnapshot ? ultimoSnapshot.createdAt.getTime() : null;
+  }
+  const fermoDaMin = ultimoCronMs !== null
+    ? Math.round((Date.now() - ultimoCronMs) / 60000)
     : Infinity;
 
   // La soglia deve stare sopra l'intervallo più lungo del polling adattivo,

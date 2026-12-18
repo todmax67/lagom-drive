@@ -145,6 +145,19 @@ export const config: NextAuthConfig = {
               expiresAt: account.expires_at as number,
             },
           });
+          // Il login porta token nuovi: Redis, se c'è, va riallineato subito,
+          // altrimenti il cron continuerebbe a spendere quelli del grant vecchio
+          const caldo = await import('@/lib/stato-caldo');
+          if (caldo.statoCaldoAttivo()) {
+            await Promise.all([
+              caldo.scriviToken(vin, {
+                accessToken: account.access_token as string,
+                refreshToken: account.refresh_token as string,
+                expiresAt: account.expires_at as number,
+              }),
+              caldo.aggiungiVin(vin),
+            ]).catch(err => console.error('Login: Redis non aggiornato:', err));
+          }
         }
 
         return {
