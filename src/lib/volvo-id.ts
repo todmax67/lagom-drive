@@ -19,13 +19,18 @@ export const VOLVO_ID_TOKEN = `${OIDC}/token`;
 export const VOLVO_ID_USERINFO = `${OIDC}/userinfo`;
 
 /**
- * offline_access è la novità che conta: senza, Keycloak lega il refresh token
- * alla sessione SSO del browser, che scade in ore o giorni, e il cron
- * resterebbe senza credenziali appena il telefono smette di usare l'app.
+ * Gli scope chiesti al login devono essere un sottoinsieme di quelli spuntati
+ * sull'applicazione nel portale developer, altrimenti Keycloak rifiuta tutto
+ * con invalid_scope senza dire quale manca. offline_access non compare fra le
+ * caselle del portale e chiederlo fa fallire il login: resta fuori finché
+ * Volvo non lo rende assegnabile. Senza, il refresh token segue la sessione
+ * SSO; quanto duri davvero va osservato sul cron.
+ *
+ * VOLVO_SCOPES su Vercel sostituisce l'elenco senza toccare il codice: serve
+ * a provare una combinazione diversa con un semplice redeploy.
  */
-export const VOLVO_ID_SCOPES = [
+const SCOPES_PREDEFINITI = [
   'openid',
-  'offline_access',
   'conve:vehicle_relation',
   'conve:battery_charge_level',
   'conve:engine_status',
@@ -35,6 +40,9 @@ export const VOLVO_ID_SCOPES = [
   'location:read',
   'energy:state:read',
 ].join(' ');
+
+export const VOLVO_ID_SCOPES =
+  process.env.VOLVO_SCOPES?.trim() || SCOPES_PREDEFINITI;
 
 /** Volvo ID vuole le credenziali del client in Basic auth, non nel body. */
 export function volvoIdBasicAuth(): string {
