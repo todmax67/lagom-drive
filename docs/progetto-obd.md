@@ -289,6 +289,15 @@ e il telefono intanto si ricarica. **Criterio di attivazione**: quando il gesto
 dell'USB verrà dimenticato abbastanza spesso da costare più dello studio del
 comportamento BLE di Android a schermo spento.
 
+**Avvio automatico (dicembre 2026).** Deciso dall'utente: il dongle resta
+sempre inserito (la 12V al mattino sta a 13 V, nessun consumo che preoccupi) e
+l'auto dorme quasi sempre in garage, a casa o al lavoro, quindi il pairing
+debole del Vgate è un rischio accettato. Il segnale di partenza è il Bluetooth
+dell'**auto**, non il dongle (che sarebbe "presente" anche in garage): il guscio
+associa l'impianto dell'auto come dispositivo compagno (Android 13+), e a ogni
+accensione `AutoAvvioService` apre la pagina OBD col presidio. Il resto è il
+presidio di sempre: aggancio, registrazione, auto-stop a bus muto.
+
 ## 6. Il collante dati (tocchi di schema, concettuali)
 
 - Arricchimenti di viaggi e sessioni come **strato separato** dai rilevatori

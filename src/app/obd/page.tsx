@@ -4,7 +4,16 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { Bluetooth, Send, Trash2, ArrowLeft, AlertTriangle, Radar } from 'lucide-react';
 import { collega, ricollega, supportato, INIT, type Canale, type ServizioScoperto } from '@/lib/elm327';
-import { collegaNativo, nativo, presidioNativoStato, presidioApriBatteria } from '@/lib/canale-nativo';
+import {
+  collegaNativo,
+  nativo,
+  presidioNativoStato,
+  presidioApriBatteria,
+  autoAvvioStato,
+  autoAvvioAssocia,
+  autoAvvioDissocia,
+  type StatoAutoAvvio,
+} from '@/lib/canale-nativo';
 import Registratore from '@/components/obd/Registratore';
 import Sonda from '@/components/obd/Sonda';
 import Buongiorno from '@/components/obd/Buongiorno';
@@ -35,6 +44,11 @@ export default function ObdPage() {
   // qui, alla scrivania, non scoperto dopo un viaggio perso.
   const [servizio, setServizio] = useState<{ attivo: boolean; notifiche: boolean; batteria: boolean } | null>(null);
   const presidioRef = useRef(false);
+  // L'avvio automatico all'accensione dell'auto: null fuori dal guscio, o
+  // in un guscio compilato prima che esistesse
+  const [autoAvvio, setAutoAvvio] = useState<StatoAutoAvvio | null>(null);
+  const [autoAvvioErrore, setAutoAvvioErrore] = useState<string | null>(null);
+  const [autoAvvioInCorso, setAutoAvvioInCorso] = useState(false);
   // Distingue la disconnessione VOLUTA (bottone, auto-stop) dalla caduta BLE:
   // solo la caduta merita il riaggancio
   const volutoRef = useRef(false);
@@ -139,6 +153,32 @@ export default function ObdPage() {
     const id = setInterval(leggi, 5000);
     return () => clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    if (nativo()) autoAvvioStato().then(setAutoAvvio);
+  }, []);
+
+  // Associare l'auto accende anche il presidio: senza, il guscio si
+  // aprirebbe sulla pagina giusta e poi non farebbe niente
+  const associaAuto = async () => {
+    setAutoAvvioErrore(null);
+    setAutoAvvioInCorso(true);
+    try {
+      const s = await autoAvvioAssocia();
+      setAutoAvvio(s);
+      if (s.associata && !presidioRef.current) togglePresidio();
+    } catch (err) {
+      setAutoAvvioErrore(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAutoAvvioInCorso(false);
+    }
+  };
+
+  const dissociaAuto = async () => {
+    setAutoAvvioErrore(null);
+    await autoAvvioDissocia().catch(() => {});
+    setAutoAvvio(await autoAvvioStato());
+  };
 
   const togglePresidio = () => {
     const nuovo = !presidio;
@@ -312,6 +352,46 @@ export default function ObdPage() {
                 </button>
               </div>
             )}
+          </div>
+        )}
+
+        {autoAvvio && (
+          <div className="flex flex-col gap-2 text-xs">
+            {!autoAvvio.supportato ? (
+              <p className="text-gray-500">
+                Avvio automatico con l&apos;auto: serve Android 13 o successivo.
+              </p>
+            ) : autoAvvio.associata ? (
+              <div className="flex items-center gap-3 flex-wrap">
+                <span className="text-teal-300/80">
+                  Avvio automatico attivo: all&apos;accensione di
+                  {autoAvvio.nome ? ` «${autoAvvio.nome}»` : ' l’auto'} questa pagina
+                  si apre da sola e il presidio registra.
+                </span>
+                <button
+                  onClick={dissociaAuto}
+                  className="px-3 py-1.5 rounded-lg bg-gray-800/80 border border-gray-700/50 text-gray-400 hover:text-white"
+                >
+                  Disattiva
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2 items-start">
+                <span className="text-gray-400">
+                  Avvio automatico: associa il Bluetooth dell&apos;auto (non il dongle) e
+                  a ogni accensione la registrazione parte da sola. Fallo in auto, con
+                  il telefono collegato al Bluetooth della macchina.
+                </span>
+                <button
+                  onClick={associaAuto}
+                  disabled={autoAvvioInCorso}
+                  className="px-3 py-1.5 rounded-lg bg-teal-500/15 border border-teal-400/40 text-teal-200 disabled:opacity-50"
+                >
+                  {autoAvvioInCorso ? 'Scegli l’auto nel dialogo…' : 'Associa l’auto'}
+                </button>
+              </div>
+            )}
+            {autoAvvioErrore && <p className="text-amber-300/90">{autoAvvioErrore}</p>}
           </div>
         )}
 
