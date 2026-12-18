@@ -17,6 +17,7 @@
  */
 
 import { prisma } from '@/lib/prisma';
+import { VOLVO_ID_TOKEN, volvoIdBasicAuth } from '@/lib/volvo-id';
 
 const ANTICIPO_MS = 60_000;
 
@@ -66,13 +67,11 @@ export async function accessTokenValido(userId: string): Promise<EsitoRinnovo> {
 
   let response: Response;
   try {
-    response = await fetch('https://volvoid.eu.volvocars.com/as/token.oauth2', {
+    response = await fetch(VOLVO_ID_TOKEN, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
-        'Authorization': `Basic ${Buffer.from(
-          `${process.env.VOLVO_CLIENT_ID}:${process.env.VOLVO_CLIENT_SECRET}`
-        ).toString('base64')}`,
+        'Authorization': volvoIdBasicAuth(),
       },
       body: new URLSearchParams({
         grant_type: 'refresh_token',
