@@ -21,6 +21,7 @@ import SettingsPage from '@/components/dashboard/SettingsPage';
 import MonthlyHistory from '@/components/dashboard/MonthlyHistory';
 import TripHistory from '@/components/dashboard/TripHistory';
 import RaccoltaFerma from '@/components/dashboard/RaccoltaFerma';
+import QuotaNeon from '@/components/dashboard/QuotaNeon';
 import SondaBuongiorno from '@/components/dashboard/SondaBuongiorno';
 import SalutePage from '@/components/dashboard/SalutePage';
 import AggregatiViaggi from '@/components/dashboard/AggregatiViaggi';
@@ -243,6 +244,7 @@ useEffect(() => {
         {/* Sopra il contenuto e su ogni pagina: è un guasto che sta facendo
             perdere dati adesso, non una nota da cercare in un pannello */}
         <RaccoltaFerma snapshots={snapshots} />
+        <QuotaNeon />
 
         {renderContent()}
       </div>
