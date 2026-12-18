@@ -18,6 +18,15 @@
 
 import { prisma } from '@/lib/prisma';
 import { VOLVO_ID_TOKEN, volvoIdBasicAuth } from '@/lib/volvo-id';
+import {
+  aggiungiVin,
+  leggiToken,
+  prendiLucchettoRinnovo,
+  rilasciaLucchettoRinnovo,
+  scriviToken,
+  statoCaldoAttivo,
+  type TokenCaldi,
+} from '@/lib/stato-caldo';
 
 const ANTICIPO_MS = 60_000;
 
@@ -26,6 +35,109 @@ export type EsitoRinnovo =
   | { ok: false; permanente: boolean };
 
 export async function accessTokenValido(userId: string): Promise<EsitoRinnovo> {
+  if (statoCaldoAttivo()) {
+    try {
+      return await accessTokenDaRedis(userId);
+    } catch (err) {
+      // Redis giù: si torna al percorso su Neon, che sveglia il database ma
+      // funziona. Meglio qualche ora di calcolo in più che una raccolta ferma.
+      console.error(`Rinnovo token: Redis non disponibile per ${userId}, uso Neon:`, err);
+    }
+  }
+  return accessTokenDaNeon(userId);
+}
+
+/**
+ * Il token si chiede a Volvo: stesso schema, chiunque sia il chiamante.
+ * null + permanente dice se il grant è morto (4xx) o se è un intoppo.
+ */
+async function chiediRinnovo(
+  userId: string,
+  refreshToken: string
+): Promise<{ ok: true; tokens: TokenCaldi } | { ok: false; permanente: boolean }> {
+  let response: Response;
+  try {
+    response = await fetch(VOLVO_ID_TOKEN, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Authorization': volvoIdBasicAuth(),
+      },
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken }),
+    });
+  } catch (err) {
+    console.error(`Rinnovo token: errore di rete per ${userId}:`, err);
+    return { ok: false, permanente: false };
+  }
+  if (!response.ok) {
+    const permanente = response.status >= 400 && response.status < 500;
+    const detail = await response.text().catch(() => '');
+    console.error(
+      `Rinnovo token fallito per ${userId}: HTTP ${response.status} (permanente=${permanente}) ${detail.slice(0, 300)}`
+    );
+    return { ok: false, permanente };
+  }
+  const t = await response.json();
+  return {
+    ok: true,
+    tokens: {
+      accessToken: t.access_token,
+      refreshToken: t.refresh_token ?? refreshToken,
+      expiresAt: Math.floor(Date.now() / 1000) + (t.expires_in ?? 1800),
+    },
+  };
+}
+
+/**
+ * Il rinnovatore su Redis: stessa regola di quello su Neon (un solo rinnovo
+ * alla volta, chi perde adotta), ma senza svegliare il database. La riga
+ * UserSession resta la copia di riserva: la aggiorna il cron quando fa un giro
+ * pieno, e serve a ripartire se Redis si svuota.
+ */
+async function accessTokenDaRedis(userId: string): Promise<EsitoRinnovo> {
+  let caldi = await leggiToken(userId);
+  if (!caldi) {
+    // Primo passaggio dopo l'attivazione, o Redis svuotato: si semina da Neon
+    const riga = await prisma.userSession.findUnique({ where: { userId } }).catch(() => null);
+    if (!riga) return { ok: false, permanente: true };
+    caldi = { accessToken: riga.accessToken, refreshToken: riga.refreshToken, expiresAt: riga.expiresAt };
+    await scriviToken(userId, caldi);
+    await aggiungiVin(userId);
+  }
+
+  if (Date.now() < caldi.expiresAt * 1000 - ANTICIPO_MS) return { ok: true, ...caldi };
+
+  if (!(await prendiLucchettoRinnovo(userId))) {
+    for (let i = 0; i < 4; i++) {
+      await new Promise(r => setTimeout(r, 1500));
+      const dopo = await leggiToken(userId);
+      if (dopo && Date.now() < dopo.expiresAt * 1000 - ANTICIPO_MS) return { ok: true, ...dopo };
+    }
+    return { ok: false, permanente: false };
+  }
+
+  try {
+    // Riletto sotto lucchetto: chi l'ha appena rilasciato può aver già rinnovato
+    const attuali = (await leggiToken(userId)) ?? caldi;
+    if (Date.now() < attuali.expiresAt * 1000 - ANTICIPO_MS) return { ok: true, ...attuali };
+
+    const esito = await chiediRinnovo(userId, attuali.refreshToken);
+    if (!esito.ok) return esito;
+    // Da qui il vecchio refresh token è speso: i nuovi non vanno persi nemmeno
+    // se Redis cade adesso, altrimenti il ripiego su Neon rispenderebbe quello
+    // vecchio e Volvo revocherebbe il grant.
+    await scriviToken(userId, esito.tokens).catch(async err => {
+      console.error(`Rinnovo token: Redis non ha salvato i token di ${userId}, li salvo su Neon:`, err);
+      await prisma.userSession.update({ where: { userId }, data: { ...esito.tokens, lastSeen: new Date() } });
+    });
+    return { ok: true, ...esito.tokens };
+  } finally {
+    await rilasciaLucchettoRinnovo(userId);
+  }
+}
+
+/** Il rinnovatore di prima, tutto su Neon: resta per quando Redis manca. */
+async function accessTokenDaNeon(userId: string): Promise<EsitoRinnovo> {
   const riga = await prisma.userSession.findUnique({ where: { userId } }).catch(() => null);
   if (!riga) return { ok: false, permanente: true };
 
@@ -65,51 +177,11 @@ export async function accessTokenValido(userId: string): Promise<EsitoRinnovo> {
     return { ok: false, permanente: false };
   }
 
-  let response: Response;
-  try {
-    response = await fetch(VOLVO_ID_TOKEN, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'Authorization': volvoIdBasicAuth(),
-      },
-      body: new URLSearchParams({
-        grant_type: 'refresh_token',
-        refresh_token: riga.refreshToken,
-      }),
-    });
-  } catch (err) {
-    console.error(`Rinnovo token: errore di rete per ${userId}:`, err);
-    return { ok: false, permanente: false };
-  }
-
-  if (!response.ok) {
-    // Con la pretesa vinta nessun altro sta parlando con Volvo: un 4xx qui è
-    // un grant davvero morto, non una corsa persa. Si cura solo col login.
-    const permanente = response.status >= 400 && response.status < 500;
-    const detail = await response.text().catch(() => '');
-    console.error(
-      `Rinnovo token fallito per ${userId}: HTTP ${response.status} (permanente=${permanente}) ${detail.slice(0, 300)}`
-    );
-    return { ok: false, permanente };
-  }
-
-  const tokens = await response.json();
-  const expiresAt = Math.floor(Date.now() / 1000) + (tokens.expires_in ?? 1800);
+  const esito = await chiediRinnovo(userId, riga.refreshToken);
+  if (!esito.ok) return esito;
   await prisma.userSession.update({
     where: { userId },
-    data: {
-      accessToken: tokens.access_token,
-      refreshToken: tokens.refresh_token ?? riga.refreshToken,
-      expiresAt,
-      lastSeen: new Date(),
-    },
+    data: { ...esito.tokens, lastSeen: new Date() },
   });
-
-  return {
-    ok: true,
-    accessToken: tokens.access_token,
-    refreshToken: tokens.refresh_token ?? riga.refreshToken,
-    expiresAt,
-  };
+  return { ok: true, ...esito.tokens };
 }
