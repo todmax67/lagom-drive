@@ -7,8 +7,10 @@ android {
         applicationId "it.bluspose.lagomdrive"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        // In CI il numero cresce a ogni build (Play rifiuta un versionCode già
+        // usato); in locale resta 1 come sempre
+        versionCode((System.getenv('LAGOM_VERSION_CODE') ?: '1').toInteger())
+        versionName(System.getenv('LAGOM_VERSION_NAME') ?: "1.0")
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,8 +18,25 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    // La chiave di caricamento per Play arriva dall'ambiente (i secrets della
+    // GitHub Action): nel repository non c'è e non deve esserci. Senza le
+    // variabili la release resta non firmata, come prima.
+    def chiave = System.getenv('LAGOM_KEYSTORE')
+    signingConfigs {
+        if (chiave) {
+            release {
+                storeFile file(chiave)
+                storePassword System.getenv('LAGOM_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('LAGOM_KEY_ALIAS')
+                keyPassword System.getenv('LAGOM_KEY_PASSWORD')
+            }
+        }
+    }
     buildTypes {
         release {
+            if (chiave) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
