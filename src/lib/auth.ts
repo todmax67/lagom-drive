@@ -1,5 +1,13 @@
 import NextAuth from 'next-auth';
 import type { NextAuthConfig } from 'next-auth';
+import {
+  VOLVO_ID_AUTHORIZATION,
+  VOLVO_ID_ISSUER,
+  VOLVO_ID_SCOPES,
+  VOLVO_ID_TOKEN,
+  VOLVO_ID_USERINFO,
+  volvoIdBasicAuth,
+} from '@/lib/volvo-id';
 
 // Funzione che chiama Volvo per ottenere un nuovo access token.
 // Volvo ID vuole le credenziali in Basic auth, non nel body: è lo stesso
@@ -16,17 +24,13 @@ type RefreshEsito =
   | { ok: false; permanente: boolean };
 
 async function refreshAccessToken(refreshToken: string): Promise<RefreshEsito> {
-  const basicAuth = Buffer.from(
-    `${process.env.VOLVO_CLIENT_ID}:${process.env.VOLVO_CLIENT_SECRET}`
-  ).toString('base64');
-
   let response: Response;
   try {
-    response = await fetch('https://volvoid.eu.volvocars.com/as/token.oauth2', {
+    response = await fetch(VOLVO_ID_TOKEN, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
-        'Authorization': `Basic ${basicAuth}`,
+        'Authorization': volvoIdBasicAuth(),
       },
       body: new URLSearchParams({
         grant_type: 'refresh_token',
@@ -85,15 +89,17 @@ export const config: NextAuthConfig = {
       id: 'volvo',
       name: 'Volvo',
       type: 'oauth',
-      issuer: 'https://volvoid.eu.volvocars.com',
+      issuer: VOLVO_ID_ISSUER,
       authorization: {
-        url: 'https://volvoid.eu.volvocars.com/as/authorization.oauth2',
-        params: {
-          scope: 'openid conve:vehicle_relation conve:battery_charge_level conve:engine_status conve:fuel_status conve:odometer_status conve:trip_statistics location:read energy:state:read',
-        },
+        url: VOLVO_ID_AUTHORIZATION,
+        params: { scope: VOLVO_ID_SCOPES },
       },
+      // Keycloak esige PKCE nel flusso authorization code
+      checks: ['pkce', 'state'],
       token: `${process.env.AUTH_URL}/api/volvo-token`,
-      userinfo: 'https://api.volvocars.com/customer/identityservice/v1/users/me',
+      // L'identityservice di api.volvocars.com era legato al vecchio IdP:
+      // l'userinfo standard di Keycloak dà sub, name, given_name ed email
+      userinfo: VOLVO_ID_USERINFO,
       profile(profile) {
         return {
           id: profile.sub ?? 'unknown',

@@ -1,15 +1,13 @@
+import { VOLVO_ID_TOKEN, volvoIdBasicAuth } from '@/lib/volvo-id';
+
 export async function POST(request: Request) {
   const body = await request.text();
   
-  const clientId = process.env.VOLVO_CLIENT_ID!;
-  const clientSecret = process.env.VOLVO_CLIENT_SECRET!;
-  const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
-
-  const response = await fetch('https://volvoid.eu.volvocars.com/as/token.oauth2', {
+  const response = await fetch(VOLVO_ID_TOKEN, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
-      'Authorization': `Basic ${basicAuth}`,
+      'Authorization': volvoIdBasicAuth(),
     },
     body,
   });
