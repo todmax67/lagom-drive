@@ -25,6 +25,7 @@ import QuotaNeon from '@/components/dashboard/QuotaNeon';
 import SondaBuongiorno from '@/components/dashboard/SondaBuongiorno';
 import SalutePage from '@/components/dashboard/SalutePage';
 import AggregatiViaggi from '@/components/dashboard/AggregatiViaggi';
+import AndamentoMensile from '@/components/dashboard/AndamentoMensile';
 
 // La navigazione della bussola (§4.1): cinque voci più Impostazioni.
 // Statistiche e Posizione sono riassorbite in Oggi.
@@ -129,6 +130,7 @@ useEffect(() => {
     if (page === 'trips') {
       return (
         <div className="max-w-2xl flex flex-col gap-4">
+          <AndamentoMensile />
           <AggregatiViaggi />
           {/* Il chip "capacità ~NN kWh" delle card misurate porta a Salute:
               è un punto del testimone C che si deposita, non una promozione */}
