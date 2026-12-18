@@ -17,7 +17,7 @@ import { AlertTriangle } from 'lucide-react';
  */
 
 // Come RACCOLTA_FERMA_MIN in /api/cron/poll: sopra i 45 minuti nemmeno la
-// cadenza più lenta, quella da 15 minuti ad auto ferma, giustifica il silenzio.
+// cadenza più lenta, quella da 40 minuti ad auto ferma, giustifica il silenzio.
 const FERMA_DA_MIN = 45;
 
 type Snapshot = { createdAt: string; source?: string };
