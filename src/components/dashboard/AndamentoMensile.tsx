@@ -14,6 +14,7 @@ import {
   Legend,
 } from 'recharts';
 import { TrendingUp } from 'lucide-react';
+import { euroPer100Km } from '@/lib/costo-km';
 
 /**
  * Consumi e ricariche mese per mese, sulla stessa scala di calendario
@@ -132,8 +133,10 @@ export default function AndamentoMensile() {
   const annoPrima = questo
     ? mesi.find(m => m.chiave === `${Number(ora.slice(0, 4)) - 1}${ora.slice(4)}`) ?? null
     : null;
+  // Prezzo del mese × consumo del mese, non spesa ÷ km: un pieno fatto a fine
+  // mese alimenta i km del mese dopo, e il rapporto diretto oscilla a vuoto
   const euroPer100 = (m: Mese | null) =>
-    m && m.costo != null && m.km >= 10 ? (m.costo / m.km) * 100 : null;
+    m && m.costo != null && m.ricaricata ? euroPer100Km(m.costo / m.ricaricata, m.consumo) : null;
 
   // I grafici mostrano un anno; il mese di un anno fa serve solo al confronto
   const recenti = mesi.slice(-MAX_MESI);
@@ -162,7 +165,7 @@ export default function AndamentoMensile() {
           <Riquadro
             titolo="€/100 km"
             valore={eur != null ? `€${it(eur, 2)}` : '—'}
-            nota="ricariche ÷ km"
+            nota="€/kWh × consumo"
           />
         </div>
       )}
