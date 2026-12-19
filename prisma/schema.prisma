@@ -4,11 +4,17 @@ generator client {
 
 datasource db {
   provider  = "postgresql"
-  url       = env("DATABASE_URL")
-  // Connessione diretta (senza pooler) richiesta dalle migration.
-  // Usiamo la variabile creata dall'integrazione Neon-Vercel invece di una
-  // DIRECT_URL da aggiungere a mano: così è già presente ovunque.
-  directUrl = env("DATABASE_URL_UNPOOLED")
+  // Supabase, dal 19/12/2026 (prima Neon, fermo a metà mese per le ore di
+  // calcolo del piano gratuito). Due variabili aggiunte a mano su Vercel,
+  // con nomi diversi da quelle dell'integrazione Neon, che resta collegata
+  // finché non si è importato lo storico (scripts/importa-da-neon.mjs):
+  // - SUPABASE_DATABASE_URL: pooler in transaction mode, porta 6543. Il
+  //   ?pgbouncer=true che Prisma vuole lì lo aggiunge src/lib/prisma.ts se manca.
+  // - SUPABASE_DIRECT_URL: pooler in session mode, porta 5432, per le
+  //   migration. Non l'host db.<progetto>.supabase.co: sul piano gratuito è
+  //   solo IPv6 e i build di Vercel non lo raggiungono.
+  url       = env("SUPABASE_DATABASE_URL")
+  directUrl = env("SUPABASE_DIRECT_URL")
 }
 
 model BatterySnapshot {
