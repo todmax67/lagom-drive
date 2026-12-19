@@ -127,37 +127,37 @@ export const config: NextAuthConfig = {
       if (account) {
         const vin = await recuperaVin(account.access_token as string);
 
-  // Salva sessione nel database per il cron job
+        // Il login non deve dipendere dal database: con Neon fermo (quota
+        // esaurita) l'upsert falliva e Auth.js rispondeva CallbackRouteError,
+        // chiudendo fuori l'utente anche dalle schermate servite da Volvo.
+        // Redis e Neon si aggiornano ognuno per conto suo, e un guasto di uno
+        // non ferma né l'altro né il login.
         if (vin) {
-          const { prisma } = await import('@/lib/prisma');
-          await prisma.userSession.upsert({
-            where: { userId: vin },
-            update: {
-              accessToken: account.access_token as string,
-              refreshToken: account.refresh_token as string,
-              expiresAt: account.expires_at as number,
-              lastSeen: new Date(),
-            },
-            create: {
-              userId: vin,
-              accessToken: account.access_token as string,
-              refreshToken: account.refresh_token as string,
-              expiresAt: account.expires_at as number,
-            },
-          });
+          const tokens = {
+            accessToken: account.access_token as string,
+            refreshToken: account.refresh_token as string,
+            expiresAt: account.expires_at as number,
+          };
+          const caldo = await import('@/lib/stato-caldo');
           // Il login porta token nuovi: Redis, se c'è, va riallineato subito,
           // altrimenti il cron continuerebbe a spendere quelli del grant vecchio
-          const caldo = await import('@/lib/stato-caldo');
           if (caldo.statoCaldoAttivo()) {
             await Promise.all([
-              caldo.scriviToken(vin, {
-                accessToken: account.access_token as string,
-                refreshToken: account.refresh_token as string,
-                expiresAt: account.expires_at as number,
-              }),
+              caldo.scriviToken(vin, tokens),
               caldo.aggiungiVin(vin),
               caldo.cancellaGrantMorto(vin),
             ]).catch(err => console.error('Login: Redis non aggiornato:', err));
+          }
+          // Sessione nel database per il cron job
+          try {
+            const { prisma } = await import('@/lib/prisma');
+            await prisma.userSession.upsert({
+              where: { userId: vin },
+              update: { ...tokens, lastSeen: new Date() },
+              create: { userId: vin, ...tokens },
+            });
+          } catch (err) {
+            console.error('Login: Neon non aggiornato, si prosegue con Redis:', err);
           }
         }
 
