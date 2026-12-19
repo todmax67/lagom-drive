@@ -98,7 +98,13 @@ async function accessTokenDaRedis(userId: string): Promise<EsitoRinnovo> {
   let caldi = await leggiToken(userId);
   if (!caldi) {
     // Primo passaggio dopo l'attivazione, o Redis svuotato: si semina da Neon
-    const riga = await prisma.userSession.findUnique({ where: { userId } }).catch(() => null);
+    // Database irraggiungibile (quota Neon esaurita, sospensione) non è un
+    // grant morto: transitorio, altrimenti l'utente verrebbe buttato al login
+    const riga = await prisma.userSession.findUnique({ where: { userId } }).catch(err => {
+      console.error(`Rinnovo token: Neon non risponde per ${userId}:`, err);
+      return undefined;
+    });
+    if (riga === undefined) return { ok: false, permanente: false };
     if (!riga) return { ok: false, permanente: true };
     caldi = { accessToken: riga.accessToken, refreshToken: riga.refreshToken, expiresAt: riga.expiresAt };
     await scriviToken(userId, caldi);
@@ -138,7 +144,11 @@ async function accessTokenDaRedis(userId: string): Promise<EsitoRinnovo> {
 
 /** Il rinnovatore di prima, tutto su Neon: resta per quando Redis manca. */
 async function accessTokenDaNeon(userId: string): Promise<EsitoRinnovo> {
-  const riga = await prisma.userSession.findUnique({ where: { userId } }).catch(() => null);
+  const riga = await prisma.userSession.findUnique({ where: { userId } }).catch(err => {
+    console.error(`Rinnovo token: Neon non risponde per ${userId}:`, err);
+    return undefined;
+  });
+  if (riga === undefined) return { ok: false, permanente: false };
   if (!riga) return { ok: false, permanente: true };
 
   if (Date.now() < riga.expiresAt * 1000 - ANTICIPO_MS) {

@@ -44,7 +44,12 @@ function Dashboard() {
 
   const fetchChargingData = useCallback(async () => {
   if (session?.accessToken) {
-    fetch('/api/charging/sessions').then(r => r.json()).then(setSessions).catch(() => {});
+    fetch('/api/charging/sessions')
+      .then(r => r.json())
+      // Con il database giù arriva un oggetto d'errore: la pagina Ricariche
+      // farebbe .map su un oggetto e si romperebbe
+      .then(d => { if (Array.isArray(d)) setSessions(d); })
+      .catch(() => {});
     fetch('/api/charging/snapshots?hours=24')
       .then(r => r.json())
       // Un 401 o un errore restituiscono un oggetto, non un array: passarlo
