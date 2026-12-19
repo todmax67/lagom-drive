@@ -1,0 +1,38 @@
+# Copia lo storico da Neon a Supabase (scripts/importa-da-neon.mjs).
+#
+# Solo a mano, dalla scheda Actions, e solo dopo il 1° gennaio 2027, quando la
+# quota di Neon riparte. Prima di avviarlo servono due secret del repository:
+#   NEON_URL      la DATABASE_URL_UNPOOLED che l'integrazione Neon ha su Vercel
+#   SUPABASE_URL  la SUPABASE_DIRECT_URL (pooler, porta 5432)
+# Si può rilanciare: le righe già copiate non si duplicano.
+
+name: Importa storico da Neon
+
+on:
+  workflow_dispatch:
+    inputs:
+      prova:
+        description: 'Solo conta le righe, senza scrivere'
+        type: boolean
+        default: true
+
+jobs:
+  importa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npx prisma generate
+        env:
+          SUPABASE_DATABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_DIRECT_URL: ${{ secrets.SUPABASE_URL }}
+      - name: Copia
+        env:
+          NEON_URL: ${{ secrets.NEON_URL }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+        run: node scripts/importa-da-neon.mjs ${{ inputs.prova && '--prova' || '' }}

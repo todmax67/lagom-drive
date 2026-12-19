@@ -2,14 +2,14 @@
 /**
  * Applica le migration Prisma SOLO durante i build di Production su Vercel.
  *
- * Perché il guard: DATABASE_URL e DATABASE_URL_UNPOOLED hanno lo stesso valore
- * per Production, Preview e Development, quindi puntano tutte al database Neon
- * di produzione. Senza guard ogni push su un branch con PR aperta applicherebbe
+ * Perché il guard: SUPABASE_DATABASE_URL e SUPABASE_DIRECT_URL hanno lo stesso
+ * valore per Production, Preview e Development, quindi puntano tutte al
+ * database di produzione. Senza guard ogni push su un branch con PR aperta applicherebbe
  * le sue migration alla produzione prima della review — e non tutte sono
  * additive: 20260417000000_add_trip_volvo_crosscheck contiene un UPDATE che
  * riscrive righe di Settings.
  *
- * Neon va in cold start: la prima connessione può fallire. Si riprova solo
+ * La prima connessione può fallire (pooler lento, rete del build). Si riprova solo
  * sugli errori di raggiungibilità, mai su un errore SQL reale — quello deve
  * fermare il build e impedire la promozione del deploy.
  */
@@ -34,15 +34,17 @@ if (process.env.VERCEL_ENV !== 'production') {
     `[migrate] VERCEL_ENV=${process.env.VERCEL_ENV ?? '(assente)'}: migration NON applicate.`
   );
   console.log(
-    '[migrate] Preview e Development condividono il database Neon di Production: ' +
+    '[migrate] Preview e Development condividono il database di Production: ' +
       'per applicarle a mano usa `npm run migrate:deploy`.'
   );
   process.exit(0);
 }
 
-if (!process.env.DATABASE_URL_UNPOOLED) {
-  console.error('[migrate] DATABASE_URL_UNPOOLED assente: build interrotto.');
-  process.exit(1);
+for (const nome of ['SUPABASE_DATABASE_URL', 'SUPABASE_DIRECT_URL']) {
+  if (!process.env[nome]) {
+    console.error(`[migrate] ${nome} assente: build interrotto.`);
+    process.exit(1);
+  }
 }
 
 for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -64,7 +66,7 @@ for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
   if (attempt < MAX_ATTEMPTS && RETRYABLE.test(out)) {
     const wait = BACKOFF_MS[attempt - 1];
     console.log(
-      `[migrate] database non raggiungibile (cold start Neon?): retry ${attempt}/${MAX_ATTEMPTS - 1} fra ${wait}ms`
+      `[migrate] database non raggiungibile: retry ${attempt}/${MAX_ATTEMPTS - 1} fra ${wait}ms`
     );
     await new Promise(resolve => setTimeout(resolve, wait));
     continue;
