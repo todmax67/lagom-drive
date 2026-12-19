@@ -1,4 +1,5 @@
 import { Euro, Zap, Home, MapPin, TrendingDown } from 'lucide-react';
+import { prezzoRecente, euroPer100Km } from '@/lib/costo-km';
 
 interface ChargingSession {
   id: string;
@@ -9,6 +10,7 @@ interface ChargingSession {
   chargingType: string;
   totalCost: number | null;
   isComplete: boolean;
+  gruppoId?: string;
 }
 
 interface VehicleStats {
@@ -36,9 +38,12 @@ export default function MonthlyStats({
   const homeCost = homeSessions.reduce((sum, s) => sum + (s.totalCost ?? 0), 0);
   const publicCost = publicSessions.reduce((sum, s) => sum + (s.totalCost ?? 0), 0);
 
-  const costPerKm = stats && stats.tripMeter1Km > 0 && totalCost > 0
-    ? (totalCost / stats.tripMeter1Km * 100).toFixed(2)
-    : null;
+  // Prezzo delle ultime ricariche × consumo dell'auto: non spesa del mese ÷
+  // contachilometri parziale, che copre migliaia di km (vedi lib/costo-km)
+  const prezzo = prezzoRecente(sessions);
+  const costoPer100 = euroPer100Km(prezzo?.euroPerKwh ?? null, stats?.avgConsumptionKwh ?? null);
+  const it = (n: number, d = 2) =>
+    n.toLocaleString('it-IT', { minimumFractionDigits: d, maximumFractionDigits: d });
 
   return (
     <div className="rounded-2xl border border-gray-700/50 bg-gray-800/50 p-6 flex flex-col gap-4">
@@ -94,13 +99,22 @@ export default function MonthlyStats({
         </div>
       </div>
 
-      {costPerKm && (
-        <div className="flex items-center justify-between border-t border-gray-700/50 pt-4">
-          <div className="flex items-center gap-2">
-            <TrendingDown size={14} className="text-purple-400" />
-            <span className="text-sm text-gray-400">Costo per 100 km</span>
+      {costoPer100 != null && prezzo && stats && (
+        <div className="border-t border-gray-700/50 pt-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <TrendingDown size={14} className="text-purple-400" />
+              <span className="text-sm text-gray-400">Costo per 100 km</span>
+            </div>
+            <span className="text-white font-light tabular-nums">
+              {prezzo.provvisorio && '~'}€{it(costoPer100)}
+            </span>
           </div>
-          <span className="text-white font-light">€{costPerKm}</span>
+          <p className="text-xs text-gray-500 mt-1">
+            €{it(prezzo.euroPerKwh, 3)}/kWh × {it(stats.avgConsumptionKwh, 1)} kWh/100 km · ultime{' '}
+            {prezzo.ricariche === 1 ? 'ricarica' : `${prezzo.ricariche} ricariche`} ({it(prezzo.kwh, 0)} kWh)
+            {prezzo.provvisorio && ' · stima provvisoria'}
+          </p>
         </div>
       )}
     </div>
