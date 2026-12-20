@@ -2,13 +2,15 @@ import { NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { marchiaGuide } from '@/lib/viaggi-fusione';
+import { energiaGuida, type RitaglioEnergia } from '@/lib/consumo-guida';
 
 /**
  * I viaggi aggregati per settimana, mese e anno (calendario Europe/Rome).
  *
- * L'energia aggregata è quella del rilevatore cloud — DEDOTTA, ΔSoC ×
- * capacità — e la UI lo dichiara: sommare i pochi integrali misurati coi
- * molti dedotti produrrebbe un numero senza fonte. Il consumo di periodo
+ * L'energia di ogni guida segue la cascata di provenienza (consumo-guida):
+ * misurata dall'OBD quando la copertura regge, altrimenti dedotta dall'API
+ * (ΔSoC × capacità) — una fonte sola per guida, mai le due sommate. Ogni riga
+ * dichiara quante guide sono misurate e quante dedotte. Il consumo di periodo
  * divide l'energia per i km dei SOLI viaggi che l'energia ce l'hanno,
  * o un viaggio senza stima diluirebbe il rapporto.
  */
@@ -48,12 +50,14 @@ type Secchio = {
   // Quanti viaggi hanno una stima di energia: "somma = 0" con stime presenti
   // è un dato vero (tratte corte sotto il passo del SoC), non un'assenza
   stime: number;
+  // Quante di quelle stime sono misurate dall'OBD (le altre sono dedotte)
+  misurate: number;
   // km dei soli viaggi con energia: il denominatore onesto del consumo
   kmConEnergia: number;
 };
 
 function nuovoSecchio(): Secchio {
-  return { viaggi: 0, km: 0, kwh: 0, stime: 0, kmConEnergia: 0 };
+  return { viaggi: 0, km: 0, kwh: 0, stime: 0, misurate: 0, kmConEnergia: 0 };
 }
 
 // Le soglie del consumo sono quelle del rilevatore (e della card fusa):
@@ -69,6 +73,8 @@ function riga(chiave: string, label: string, s: Secchio) {
     viaggi: s.viaggi,
     km: s.km,
     kwh: s.stime > 0 ? s.kwh : null,
+    misurate: s.misurate,
+    dedotte: s.stime - s.misurate,
     consumo:
       s.kmConEnergia >= KM_MIN_CONSUMO && s.kwh >= KWH_MIN_CONSUMO
         ? (s.kwh / s.kmConEnergia) * 100
@@ -109,10 +115,19 @@ export async function GET() {
   const arricchimenti = await prisma.tripEnrichment
     .findMany({
       where: { tripId: { in: viaggi.map(v => v.id) } },
-      select: { tripId: true, sessionId: true },
+      select: {
+        tripId: true,
+        sessionId: true,
+        movingStart: true,
+        movingEnd: true,
+        powerCoverage: true,
+        energyGrossKwh: true,
+        energyRegenGrossKwh: true,
+        distanceObdKm: true,
+      },
     })
-    .catch(() => [] as { tripId: string; sessionId: string | null }[]);
-  const sessionePer = new Map(arricchimenti.map(a => [a.tripId, a.sessionId]));
+    .catch(() => []);
+  const obdPer = new Map(arricchimenti.map(a => [a.tripId, a]));
   const marchio = await marchiaGuide(
     userId,
     viaggi.map(v => ({
@@ -121,36 +136,22 @@ export async function GET() {
       endedAt: v.endedAt,
       startOdometer: v.startOdometer,
       endOdometer: v.endOdometer,
-      sessionId: sessionePer.get(v.id) ?? null,
+      sessionId: obdPer.get(v.id)?.sessionId ?? null,
     }))
   );
 
-  // I ritagli si fondono in guide prima di entrare nei secchi. L'energia della
-  // guida si calcola con la STESSA formula della card (ΔSoC complessivo ×
-  // capacità corrente): sommare i ΔSoC dei ritagli, che il rilevatore tronca a
-  // zero uno per uno, sovrastima ogni volta che un pezzo ha recuperato — e le
-  // due superfici direbbero due numeri diversi della stessa strada.
-  type Guida = {
-    inizio: Date;
-    km: number;
-    socInizio: number;
-    socFine: number | null;
-    attendibile: boolean;
-  };
-  const guide = new Map<string, Guida>();
+  // I ritagli si fondono in guide prima di entrare nei secchi, e l'energia si
+  // calcola sulla guida intera con la stessa cascata della card (misurato OBD,
+  // altrimenti ΔSoC complessivo × capacità): sommare i ΔSoC dei ritagli, che
+  // il rilevatore tronca a zero uno per uno, sovrastimerebbe ogni volta che un
+  // pezzo ha recuperato — e le due superfici direbbero due numeri diversi.
+  const guide = new Map<string, { inizio: Date; km: number; ritagli: RitaglioEnergia[] }>();
   for (const v of viaggi) {
     const chiave = marchio.get(v.id) ?? v.id;
-    const g = guide.get(chiave) ?? {
-      inizio: v.startedAt,
-      km: 0,
-      socInizio: v.startBattery,
-      socFine: null,
-      attendibile: true,
-    };
+    const g = guide.get(chiave) ?? { inizio: v.startedAt, km: 0, ritagli: [] };
     if (v.distanceKm != null) g.km += v.distanceKm;
-    // I viaggi arrivano in ordine crescente: l'ultimo ritaglio detta la fine
-    g.socFine = v.endBattery;
-    if (v.energyUsedKwh == null) g.attendibile = false;
+    // I viaggi arrivano in ordine crescente: i ritagli restano cronologici
+    g.ritagli.push({ ...v, obd: obdPer.get(v.id) ?? null });
     guide.set(chiave, g);
   }
 
@@ -168,18 +169,16 @@ export async function GET() {
       [mesi, giorno.slice(0, 7)],
       [anni, giorno.slice(0, 4)],
     ];
-    const energia =
-      g.attendibile && g.socFine != null
-        ? Math.max(0, ((g.socInizio - g.socFine) / 100) * capacita)
-        : null;
+    const energia = energiaGuida(g.ritagli, capacita);
     for (const [mappa, chiave] of chiavi) {
       const s = mappa.get(chiave) ?? nuovoSecchio();
       s.viaggi += 1;
       s.km += g.km;
       if (energia != null) {
-        s.kwh += energia;
+        s.kwh += energia.kwh;
         s.stime += 1;
-        s.kmConEnergia += g.km;
+        if (energia.fonte === 'misurato') s.misurate += 1;
+        s.kmConEnergia += energia.kmConsumo;
       }
       mappa.set(chiave, s);
     }

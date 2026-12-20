@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { COPERTURA_LIVELLO_1 } from '@/lib/consumo-guida';
 
 // I nullable rispecchiano lo schema Prisma: i campi energetici mancano sui
 // viaggi ricostruiti dallo storico e su quelli troppo brevi per una stima
@@ -194,9 +195,9 @@ function ricomponi(viaggi: Trip[], codaTronca: boolean, capacita: number): Trip[
   return out;
 }
 
-// Sopra questa copertura il titolo del consumo diventa livello 1: integrato
-// dai campioni, non dedotto. Soglia indicativa della bussola (§4.2), da tarare.
-const COPERTURA_LIVELLO_1 = 0.95;
+// Sopra COPERTURA_LIVELLO_1 il titolo del consumo diventa livello 1: integrato
+// dai campioni, non dedotto. La soglia vive in consumo-guida, condivisa con gli
+// aggregati, così la lista e le somme di periodo scelgono la stessa fonte.
 
 // Sopra questa copertura di potenza il PROFILO si può mostrare, anche quando
 // il titolo del consumo resta dedotto. Sono due domande diverse, e tenerle

@@ -2,11 +2,12 @@
 
 import { useState, useEffect } from 'react';
 import { CalendarRange } from 'lucide-react';
+import { fonti } from '@/lib/consumo-guida';
 
 /**
- * I viaggi aggregati per settimana, mese e anno. L'energia è quella del
- * rilevatore cloud — dedotta, e dichiarata tale in calce: i pochi integrali
- * misurati non si sommano ai molti dedotti.
+ * I viaggi aggregati per settimana, mese e anno. L'energia di ogni guida è
+ * misurata dall'OBD quando c'è, altrimenti dedotta dall'API (una fonte sola
+ * per guida); la calce dichiara quante sono le une e le altre.
  */
 
 interface Riga {
@@ -15,6 +16,8 @@ interface Riga {
   viaggi: number;
   km: number;
   kwh: number | null;
+  misurate: number;
+  dedotte: number;
   consumo: number | null;
 }
 
@@ -61,6 +64,8 @@ export default function AggregatiViaggi() {
   if (!dati) return null;
 
   const righe = dati[periodo];
+  const misurate = righe.reduce((s, r) => s + (r.misurate ?? 0), 0);
+  const dedotte = righe.reduce((s, r) => s + (r.dedotte ?? 0), 0);
 
   return (
     <div className="rounded-2xl border border-gray-700/50 bg-gray-800/50 p-6 flex flex-col gap-4">
@@ -106,7 +111,10 @@ export default function AggregatiViaggi() {
                   <td className="py-2 text-gray-300">{r.label}</td>
                   <td className="py-2 text-right text-white font-light tabular-nums">{r.viaggi}</td>
                   <td className="py-2 text-right text-white font-light tabular-nums">{it(r.km, 0)}</td>
-                  <td className="py-2 text-right text-white font-light tabular-nums">
+                  <td
+                    className="py-2 text-right text-white font-light tabular-nums"
+                    title={fonti(r.misurate, r.dedotte)}
+                  >
                     {r.kwh != null ? it(r.kwh, 1) : '—'}
                   </td>
                   <td className="py-2 text-right text-white font-light tabular-nums">
@@ -120,8 +128,9 @@ export default function AggregatiViaggi() {
       )}
 
       <p className="text-xs text-gray-500">
-        Energia dedotta · ΔSoC × capacità. Il consumo divide per i km dei soli
-        viaggi con stima di energia.
+        Energia {fonti(misurate, dedotte)}: per ogni viaggio la misura OBD
+        quando copre il viaggio, altrimenti ΔSoC × capacità dall&apos;API. Il
+        consumo divide per i km dei soli viaggi con energia.
       </p>
     </div>
   );

@@ -15,13 +15,14 @@ import {
 } from 'recharts';
 import { TrendingUp } from 'lucide-react';
 import { euroPer100Km } from '@/lib/costo-km';
+import { fonti } from '@/lib/consumo-guida';
 
 /**
  * Consumi e ricariche mese per mese, sulla stessa scala di calendario
  * (Europe/Rome) dei due archivi: la guida dal rilevatore viaggi, il pieno dal
- * registro ricariche. Entrambe le energie sono DEDOTTE (ΔSoC × capacità) e lo
- * si dichiara in calce, come vuole la provenienza (§3): i pochi integrali OBD
- * non si sommano ai molti dedotti.
+ * registro ricariche. L'energia dei viaggi è misurata dall'OBD quando c'è,
+ * altrimenti dedotta (ΔSoC × capacità), una fonte sola per guida; quella delle
+ * ricariche è dedotta. La calce lo dichiara, come vuole la provenienza (§3).
  *
  * Colore per significato (§3): corallo = energia che esce dal pacco, verde-acqua
  * = energia che entra. Niente doppio asse: consumo medio ed energia sono due
@@ -32,6 +33,8 @@ interface RigaViaggi {
   chiave: string; // YYYY-MM
   km: number;
   kwh: number | null;
+  misurate: number;
+  dedotte: number;
   consumo: number | null;
 }
 
@@ -48,6 +51,8 @@ interface Mese {
   km: number;
   consumo: number | null;
   usata: number | null;
+  misurate: number;
+  dedotte: number;
   ricaricata: number | null;
   costo: number | null;
 }
@@ -82,6 +87,8 @@ function unisci(viaggi: RigaViaggi[], ricariche: RigaRicariche[]): Mese[] {
       km: v?.km ?? 0,
       consumo: v?.consumo ?? null,
       usata: v?.kwh ?? null,
+      misurate: v?.misurate ?? 0,
+      dedotte: v?.dedotte ?? 0,
       ricaricata: r ? r.totalKwh : null,
       costo: r && r.totalCost > 0 ? r.totalCost : null,
     };
@@ -231,7 +238,11 @@ export default function AndamentoMensile() {
       )}
 
       <p className="text-xs text-gray-500">
-        Energia dedotta · ΔSoC × capacità, per viaggi e ricariche. La differenza
+        {questo && (questo.misurate || questo.dedotte)
+          ? `Viaggi del mese: ${fonti(questo.misurate, questo.dedotte)}. `
+          : ''}
+        Energia dei viaggi misurata dall&apos;OBD quando c&apos;è, altrimenti
+        ΔSoC × capacità; ricariche da ΔSoC × capacità. La differenza
         fra le due barre comprende soste, clima a riposo e ricariche non
         registrate. Il dettaglio dei viaggi è nella tabella sotto, quello
         delle ricariche nella pagina Ricariche.
