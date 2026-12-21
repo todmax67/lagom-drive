@@ -242,6 +242,20 @@ cadenze reali e le dichiara** (vedi bolla di qualità).
 - Ogni lotto porta la **versione dell'app** (sha del deploy): il server la
   registra e il Lab avvisa quando il bundle è vecchio.
 
+**Coda su disco (21 dic 2026).** La coda locale è IndexedDB
+(`src/lib/coda-obd.ts`), senza scarti per età o quantità, e la svuota anche
+`SvuotaCodaObd` da qualunque pagina. Prima viveva in RAM e a rete giù teneva
+solo gli ultimi 600 campioni: un viaggio di 48 km in zona senza segnale è
+sparito intero.
+
+**Regime carica nel presidio (21 dic 2026).** A spina inserita i PID standard
+tacciono e il presidio chiudeva per "bus muto" dopo cinque minuti: nessuna
+ricarica veniva registrata. Prima dell'auto-stop si chiede la corrente al BECM
+(ai soli giri lenti, nei cinque minuti di silenzio); se è sotto −2 A si passa
+al regime carica, in una sessione `carica` propria: V/I ogni 10 s in AC, ogni
+2 s sopra i 15 kW, giro completo al minuto. Finisce dopo due minuti senza
+corrente di ricarica, e da lì l'auto-stop di sempre.
+
 ### 5.3 Trappole già pagate, codificate in regole
 
 1. Il ripristino dopo i blocchi Volvo include sempre `ATSHDB33F1` (senza, i PID
