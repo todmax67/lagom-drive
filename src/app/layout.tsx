@@ -3,6 +3,7 @@ import { Inter } from 'next/font/google';
 import './globals.css';
 import Providers from '@/components/providers';
 import PonteNativo from '@/components/PonteNativo';
+import SvuotaCodaObd from '@/components/obd/SvuotaCodaObd';
 
 const inter = Inter({ subsets: ['latin'] });
 
@@ -36,6 +37,8 @@ export default function RootLayout({
         <Providers>
           {/* Solo nel guscio: ascolta il deep link del ponte di sessione */}
           <PonteNativo />
+          {/* I campioni OBD rimasti sul telefono partono da qualunque pagina */}
+          <SvuotaCodaObd />
           {children}
         </Providers>
       </body>

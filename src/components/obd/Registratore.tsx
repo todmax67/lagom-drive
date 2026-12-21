@@ -6,6 +6,7 @@ import { PID_SUPPORTATI, leggiCampione, type Campione } from '@/lib/obd-pids';
 import { leggiDidVolvo, preparaBECM, ripristinaStandard, leggiVI } from '@/lib/volvo-uds';
 import { sottoscriviToken, leggiToken, scriviToken } from '@/lib/token-dispositivo';
 import { sottoscriviOccupazione, leggiOccupazione, occupaCanale } from '@/lib/occupazione-canale';
+import { accoda, inviaCoda, contaCoda } from '@/lib/coda-obd';
 import { presidioNativoAvvia, presidioNativoFerma, suBattitoNativo, nativo } from '@/lib/canale-nativo';
 import type { Canale } from '@/lib/elm327';
 
@@ -57,6 +58,25 @@ const GPS_RIARMO_MS = 30_000;
 // campione salvato. A tempo, il presidio avrebbe chiuso dopo cinque minuti e
 // riagganciato: lo stesso buco durava un terzo.
 const SILENZIO_STOP_MS = 5 * 60 * 1000;
+
+// Il regime carica. A spina inserita l'auto è spenta e i PID standard tacciono:
+// il presidio li leggeva come "auto addormentata" e dopo cinque minuti
+// chiudeva — la ricarica del 20 dicembre non ha lasciato un solo campione. Il
+// BECM però risponde anche a quadro spento, e la corrente di pacco dice se
+// l'energia sta entrando (negativa in ricarica, come in rigenerazione). Prima
+// di dichiarare il bus muto si chiede quindi al BECM: se carica, si resta.
+// Negativa oltre questa soglia = ricarica; sopra, il rumore a riposo
+const SOGLIA_CARICA_A = -2;
+// AC è contabilità (bussola §4.3: niente curva AC), basta un punto ogni 10 s;
+// oltre i 15 kW è una DC, e lì la curva è il momento d'oro (§5.1)
+const INTERVALLO_CARICA_MS = 10_000;
+const INTERVALLO_CARICA_DC_MS = 2000;
+const SOGLIA_DC_KW = 15;
+// Il giro completo (socReal, temperature, odometro) in carica: uno al minuto
+const CARICA_COMPLETO_MS = 60_000;
+// Corrente sopra soglia per questo tempo = ricarica finita: si torna in sosta,
+// e da lì il silenzio del bus chiude la sessione come sempre
+const FINE_CARICA_MS = 2 * 60_000;
 
 // Ogni quanto leggere il segnale BLE. La lettura e' locale al controller e
 // costa millisecondi, ma un valore ogni cinque secondi basta a disegnare
@@ -122,7 +142,8 @@ export default function Registratore({
   const ultimaSessioneRef = useRef<{ sid: string; quando: number } | null>(null);
   // Il contesto si promuove e basta: nato 'libero', diventa 'viaggio' alla
   // prima marcia e non torna indietro (il server applica la stessa regola)
-  const contestoRef = useRef<'libero' | 'viaggio'>('libero');
+  // ('carica' invece apre una sessione sua: viaggio e ricarica sono due cose)
+  const contestoRef = useRef<'libero' | 'viaggio' | 'carica'>('libero');
   const ultimoMotoRef = useRef(0);
   const sessioneRef = useRef(0);
   // Il valore VIVO del presidio per il ciclo (che è una closure di lunga
@@ -153,10 +174,18 @@ export default function Registratore({
   const gpsGenerazioneRef = useRef(0);
   // Quando è arrivato l'ultimo fix USABILE: è la sentinella del riarmo
   const ultimoFixRef = useRef(0);
-  const [regime, setRegime] = useState<'sosta' | 'viaggio'>('sosta');
+  const [regime, setRegime] = useState<'sosta' | 'viaggio' | 'carica'>('sosta');
   const [gpsStato, setGpsStato] = useState<'ok' | 'negato' | 'assente' | null>(null);
   // Il guasto del servizio nativo, quando c'è: non deve restare muto
   const [presidioNativo, setPresidioNativo] = useState<string | null>(null);
+  // Campioni sul telefono non ancora presi dal server: dopo una zona senza
+  // segnale il numero deve vedersi, e scendere quando la rete torna
+  const [inCoda, setInCoda] = useState(0);
+  useEffect(() => {
+    let vivo = true;
+    contaCoda().then(n => { if (vivo) setInCoda(n); }).catch(() => {});
+    return () => { vivo = false; };
+  }, []);
 
   const creaDispositivo = async () => {
     setMessaggio(null);
@@ -182,61 +211,34 @@ export default function Registratore({
     }
   };
 
+  // Il RAM buffer è solo la sala d'attesa: a ogni invio passa tutto nella
+  // coda su disco (src/lib/coda-obd.ts) e da lì parte. Prima la coda viveva
+  // qui, e a rete giù teneva solo gli ultimi 600 campioni: il 21 dicembre
+  // un viaggio di 48 km in zona senza segnale è sparito intero.
   const svuota = useCallback(async () => {
-    if (bufferRef.current.length === 0 || !token) return;
-    // Una fetta per volta, tutta della stessa sessione e sotto il limite del
-    // server (500): la coda dopo una galleria puo' superare il lotto massimo,
-    // e un 413 butterebbe proprio i campioni che la coda doveva salvare.
-    const sid = bufferRef.current[0].sid;
-    const contesto = bufferRef.current[0].contesto;
-    let n = 0;
-    while (n < bufferRef.current.length && n < 450 && bufferRef.current[n].sid === sid) n++;
-    const fetta = bufferRef.current.slice(0, n);
-    bufferRef.current = bufferRef.current.slice(n);
-
-    const rimettiInCoda = () => {
-      bufferRef.current = [...fetta, ...bufferRef.current].slice(-600);
-    };
-
-    try {
-      const r = await fetch('/api/obd/ingest', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          samples: fetta.map(x => x.c),
-          sessionId: sid,
-          context: contesto,
-          appVersion: process.env.NEXT_PUBLIC_APP_SHA,
-        }),
-      });
-      const d = await r.json();
-      if (!r.ok) {
-        // 5xx e 413 sono transitori: la fetta torna in coda. Un 4xx
-        // deterministico (400/401) no, o un lotto avvelenato girerebbe per
-        // sempre.
-        if (r.status >= 500 || r.status === 413) rimettiInCoda();
-        setMessaggio(`Invio rifiutato (${r.status}): ${d.message ?? ''}`);
-        return;
-      }
-      const m = (d.rejectedReasons ?? {}) as Partial<Conteggi['motivi']>;
+    if (bufferRef.current.length > 0) {
+      const voci = bufferRef.current;
+      bufferRef.current = [];
+      // Se nemmeno il disco le prende restano in RAM: il prossimo giro riprova
+      if (!(await accoda(voci))) bufferRef.current = [...voci, ...bufferRef.current];
+    }
+    if (!token) return;
+    const e = await inviaCoda(token, process.env.NEXT_PUBLIC_APP_SHA);
+    setInCoda(e.rimasti + bufferRef.current.length);
+    if (e.inviati || e.duplicati || e.scartati) {
       setConteggi(c => ({
         ...c,
-        inviati: c.inviati + (d.accepted ?? 0),
-        duplicati: c.duplicati + (d.duplicates ?? 0),
-        scartati: c.scartati + (d.rejected ?? 0),
+        inviati: c.inviati + e.inviati,
+        duplicati: c.duplicati + e.duplicati,
+        scartati: c.scartati + e.scartati,
         motivi: {
-          malformati: c.motivi.malformati + (m.malformati ?? 0),
-          orologio: c.motivi.orologio + (m.orologio ?? 0),
-          senzaLetture: c.motivi.senzaLetture + (m.senzaLetture ?? 0),
+          malformati: c.motivi.malformati + e.motivi.malformati,
+          orologio: c.motivi.orologio + e.motivi.orologio,
+          senzaLetture: c.motivi.senzaLetture + e.motivi.senzaLetture,
         },
       }));
-    } catch (err) {
-      // Rete assente (galleria, parcheggio interrato): la fetta torna in coda
-      // e riparte al giro dopo. Il tetto evita l'accumulo infinito; il dedupe
-      // lato server rende innocuo qualunque rinvio.
-      rimettiInCoda();
-      setMessaggio('Invio fallito, campioni in coda: ' + (err instanceof Error ? err.message : String(err)));
     }
+    if (e.errore) setMessaggio(e.errore);
   }, [token]);
 
   // L'invio dal ciclo si spara e si prosegue: in galleria una fetch appesa
@@ -251,16 +253,10 @@ export default function Registratore({
     });
   }, [svuota]);
 
-  // Tutto il buffer, non una fetta sola: alla fermata nessuno richiamerebbe
-  // l'invio e i resti morirebbero in RAM. La guardia sul progresso evita il
-  // giro infinito a rete giù (la fetta fallita torna in coda com'era).
-  const svuotaTutto = useCallback(async () => {
-    while (bufferRef.current.length > 0) {
-      const prima = bufferRef.current.length;
-      await svuota();
-      if (bufferRef.current.length >= prima) break;
-    }
-  }, [svuota]);
+  // Alla fermata: il buffer va su disco, e la coda parte se c'è rete. Se
+  // non c'è, i campioni aspettano lì il primo giro con la rete, da questa
+  // pagina o da qualunque altra (SvuotaCodaObd).
+  const svuotaTutto = useCallback(() => svuota(), [svuota]);
   const svuotaTuttoRef = useRef(svuotaTutto);
   useEffect(() => {
     svuotaTuttoRef.current = svuotaTutto;
@@ -504,6 +500,10 @@ export default function Registratore({
     // L'ultima lettura del segnale: si campiona a tempo, non a giro, cosi' la
     // cadenza resta la stessa nei due regimi (1 Hz in viaggio, 0,5 in sosta).
     let ultimoRssi = 0;
+    // Il regime carica: quando si è vista l'ultima corrente di ricarica (0 =
+    // non in carica) e quando l'ultimo giro completo
+    let caricaDa = 0;
+    let ultimoCompletoCarica = 0;
 
     // Il segnale BLE accanto ai dati: e' lo strumento che distingue le due
     // firme di una caduta. Si stampa DOPO il giudizio "bus muto", che deve
@@ -552,13 +552,28 @@ export default function Registratore({
 
     const vivo = () => attivoRef.current && sessioneRef.current === mioId;
 
+    // Viaggio e ricarica non stanno nella stessa sessione: il server sa solo
+    // promuovere il contesto, e una guida seguita da una ricarica diventerebbe
+    // una "carica" di un'ora e mezza con dentro 40 km. Al cambio si apre una
+    // sessione nuova; le voci già in coda portano la loro, quindi nulla si
+    // mescola. Da 'libero' invece si promuove e basta.
+    const entraIn = (contesto: 'viaggio' | 'carica') => {
+      const ora = contestoRef.current;
+      if (ora === contesto) return;
+      if (ora !== 'libero') idSessioneRef.current = crypto.randomUUID();
+      contestoRef.current = contesto;
+    };
+
     const ciclo = async () => {
       try {
         while (vivo()) {
         const inizio = Date.now();
         const viaggio = inMovimento();
-        if (viaggio) contestoRef.current = 'viaggio';
-        setRegime(viaggio ? 'viaggio' : 'sosta');
+        if (viaggio) {
+          caricaDa = 0;
+          entraIn('viaggio');
+        }
+        setRegime(viaggio ? 'viaggio' : caricaDa ? 'carica' : 'sosta');
 
         // La sentinella del GPS: in marcia senza un fix usabile da mezzo
         // minuto il watch è morto (o non è mai nato: partenza in garage).
@@ -622,6 +637,44 @@ export default function Registratore({
           continue;
         }
 
+        if (caricaDa) {
+          // REGIME CARICA: header fermo sul BECM e coppia V/I, come in
+          // viaggio ma a cadenza da ricarica. I PID standard non si chiedono:
+          // a quadro spento tacciono, e ogni giro pagherebbe i loro timeout.
+          if (!headerSuBECM) {
+            await preparaBECM(canale.invia);
+            headerSuBECM = true;
+          }
+          const errori: string[] = [];
+          const campione: Campione = { recordedAt: new Date().toISOString() };
+          const vi = await leggiVI(canale.invia);
+          if (vi.packCurrent !== undefined) campione.packCurrent = vi.packCurrent;
+          if (vi.packVoltage !== undefined) campione.packVoltage = vi.packVoltage;
+          if (vi.packCurrent !== undefined && vi.packVoltage !== undefined) {
+            campione.packPowerKw = (vi.packCurrent * vi.packVoltage) / 1000;
+          }
+          if (Date.now() - ultimoCompletoCarica >= CARICA_COMPLETO_MS) {
+            // leggiDidVolvo si prepara e si ripristina da sé
+            await giroCompleto(campione, errori);
+            headerSuBECM = false;
+            ultimoCompletoCarica = Date.now();
+          }
+          await stampaRssi(campione);
+          registra(campione, errori);
+          if (bufferRef.current.length >= CAMPIONI_PER_INVIO) svuotaSenzaAttesa();
+
+          if (vi.packCurrent !== undefined && vi.packCurrent <= SOGLIA_CARICA_A) {
+            caricaDa = Date.now();
+          } else if (Date.now() - caricaDa >= FINE_CARICA_MS) {
+            // Finita: si torna in sosta, dove il bus muto chiude la sessione
+            caricaDa = 0;
+          }
+          const dc = Math.abs(campione.packPowerKw ?? 0) >= SOGLIA_DC_KW;
+          const trascorso = Date.now() - inizio;
+          await dormi(Math.max(0, (dc ? INTERVALLO_CARICA_DC_MS : INTERVALLO_CARICA_MS) - trascorso));
+          continue;
+        }
+
         // REGIME SOSTA: il ciclo di sempre, PID standard ogni 2 s e giro
         // lento ogni 15. Se si arriva dal viaggio, prima il ripristino.
         if (headerSuBECM) {
@@ -642,6 +695,33 @@ export default function Registratore({
         const muto = Object.keys(campione).length <= 1;
         if (lento && !muto) await giroCompleto(campione, errori);
 
+        // La domanda al BECM prima di chiamare l'auto addormentata: a spina
+        // inserita il quadro è spento ma l'energia entra. Solo ai giri lenti
+        // (~30 s) e solo nei cinque minuti che precedono l'auto-stop: un'auto
+        // che davvero dorme riceve al più una decina di letture e poi viene
+        // lasciata in pace come prima (§5.4).
+        if (lento && muto && !inMovimento()) {
+          await preparaBECM(canale.invia);
+          const vi = await leggiVI(canale.invia);
+          await ripristinaStandard(canale.invia);
+          if (vi.packCurrent !== undefined) campione.packCurrent = vi.packCurrent;
+          if (vi.packVoltage !== undefined) campione.packVoltage = vi.packVoltage;
+          if (vi.packCurrent !== undefined && vi.packVoltage !== undefined) {
+            campione.packPowerKw = (vi.packCurrent * vi.packVoltage) / 1000;
+          }
+        }
+        // Ricarica vista (dal giro completo o dalla domanda qui sopra): il
+        // prossimo giro è in regime carica
+        if (
+          !inMovimento() &&
+          campione.packCurrent !== undefined &&
+          campione.packCurrent <= SOGLIA_CARICA_A
+        ) {
+          caricaDa = Date.now();
+          ultimoCompletoCarica = Date.now();
+          entraIn('carica');
+        }
+
         await stampaRssi(campione);
         registra(campione, errori);
         if (bufferRef.current.length >= CAMPIONI_PER_INVIO) svuotaSenzaAttesa();
@@ -649,7 +729,7 @@ export default function Registratore({
         // L'auto-stop del presidio: l'auto dorme, i PID non rispondono più.
         // Dopo cinque minuti di giri vuoti da fermo la guida è finita: la
         // sessione si chiude e il genitore rilascia il dongle (§5.4).
-        if (muto && !inMovimento()) {
+        if (muto && !inMovimento() && !caricaDa) {
           if (!mutoDa) mutoDa = Date.now();
         } else {
           mutoDa = 0;
@@ -787,9 +867,11 @@ export default function Registratore({
             <span className={`text-xs px-2 py-0.5 rounded-full ${
               regime === 'viaggio'
                 ? 'text-blue-300 bg-blue-400/10'
-                : 'text-gray-400 bg-gray-700/40'
+                : regime === 'carica'
+                  ? 'text-emerald-300 bg-emerald-400/10'
+                  : 'text-gray-400 bg-gray-700/40'
             }`}>
-              {regime === 'viaggio' ? 'viaggio · V×I a 1 Hz' : 'sosta'}
+              {regime === 'viaggio' ? 'viaggio · V×I a 1 Hz' : regime === 'carica' ? 'in carica' : 'sosta'}
             </span>
           )}
         </span>
@@ -840,6 +922,13 @@ export default function Registratore({
         {attivo ? <Square size={16} /> : <Play size={16} />}
         {attivo ? 'Ferma registrazione' : 'Avvia registrazione'}
       </button>
+
+      {inCoda > 0 && (
+        <p className="text-xs text-amber-300/90">
+          {inCoda} campioni sul telefono in attesa di rete: partono da soli
+          appena c&apos;è segnale, anche con l&apos;app su un&apos;altra pagina.
+        </p>
+      )}
 
       {attivo && presidioNativo && (
         <p className="text-xs text-amber-300/90">
