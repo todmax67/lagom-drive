@@ -17,6 +17,31 @@ const OIDC = `${VOLVO_ID_ISSUER}/protocol/openid-connect`;
 export const VOLVO_ID_AUTHORIZATION = `${OIDC}/auth`;
 export const VOLVO_ID_TOKEN = `${OIDC}/token`;
 export const VOLVO_ID_USERINFO = `${OIDC}/userinfo`;
+export const VOLVO_ID_LOGOUT = `${OIDC}/logout`;
+
+/**
+ * Un rinnovo rifiutato è definitivo solo se Keycloak dice invalid_grant: il
+ * refresh token è scaduto o revocato e serve un login. Gli altri 4xx no: un 429
+ * o un 403 del filtro davanti all'IdP passano da soli, e invalid_client è una
+ * configurazione sbagliata che rifare il login non cura.
+ */
+export function rinnovoMorto(status: number, errore: unknown): boolean {
+  return status >= 400 && status < 500 && errore === 'invalid_grant';
+}
+
+/**
+ * Senza «Ricordami» Volvo dà una sessione che muore circa 12 ore dopo il login,
+ * con refresh token da mezz'ora; con la casella spuntata ne dà uno da 90 giorni.
+ * Sotto un giorno la sessione è quindi breve, o una lunga arrivata alla fine:
+ * in entrambi i casi serve un nuovo accesso. Zero in Keycloak vuol dire "non
+ * scade"; un valore assente non dice niente.
+ */
+export function sessioneBreve(refreshExpiresIn: unknown): boolean | null {
+  if (refreshExpiresIn === undefined || refreshExpiresIn === null) return null;
+  const s = Number(refreshExpiresIn);
+  if (!Number.isFinite(s)) return null;
+  return s > 0 && s < 24 * 60 * 60;
+}
 
 /**
  * Gli scope chiesti al login devono essere un sottoinsieme di quelli spuntati

@@ -64,6 +64,13 @@ export default function LoginPage({ notice }: { notice?: string }) {
             </p>
           </div>
 
+          {/* Senza la casella Volvo chiude la sessione dopo circa 12 ore, e la
+              raccolta automatica si ferma con lei */}
+          <p className="rounded-xl border border-blue-500/30 bg-blue-900/20 px-4 py-3 text-sm text-blue-100">
+            Nella pagina di Volvo spunta <strong>«Ricordami»</strong>: senza,
+            l&apos;accesso scade dopo circa 12 ore e la raccolta dati si ferma.
+          </p>
+
           {nativo() ? (
             <>
               <button

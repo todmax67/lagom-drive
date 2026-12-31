@@ -343,8 +343,10 @@ Il Lab (ipotesi/esperimenti) evolve in parallelo con la chat di decodifica.
   per i giri pieni; un avviso in dashboard scatta al 70%. Qualunque query
   aggiunta al giro della sonda riapre il problema.
 - **Volvo ID su Keycloak** (dal 18/12/2026): `offline_access` non è assegnabile
-  dal portale, quindi il refresh token segue la sessione SSO. Se la raccolta
-  cade con `invalid_grant` senza motivo apparente, la causa è probabilmente qui.
+  dal portale, quindi il refresh token segue la sessione SSO. Senza «Ricordami»
+  al login la raccolta cade con `invalid_grant` circa 12 ore dopo (visto cinque
+  volte sulla XC40 fra il 20 e il 26/12). L'app legge `refresh_expires_in` e
+  avvisa quando la sessione è breve; con la casella dovrebbe durare 90 giorni.
 
 ## 10. Glossario
 

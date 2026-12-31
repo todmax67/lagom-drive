@@ -65,8 +65,7 @@ function Avviso({ testo }: { testo: string }) {
         <p className="text-sm text-gray-400 mt-1">
           {testo} Da qui si vede l&apos;età dei campioni, non la causa: può
           essere lo scheduler, il rinnovo del Volvo ID, l&apos;API Volvo o il
-          database. Quale sia lo dice l&apos;ultimo run del workflow «Poll
-          Volvo» su GitHub Actions, che stampa la risposta della raccolta.
+          database. Quale sia lo dicono i log di /api/cron/poll su Vercel.
         </p>
       </div>
     </div>
