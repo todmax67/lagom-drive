@@ -21,6 +21,7 @@ import SettingsPage from '@/components/dashboard/SettingsPage';
 import MonthlyHistory from '@/components/dashboard/MonthlyHistory';
 import TripHistory from '@/components/dashboard/TripHistory';
 import RaccoltaFerma from '@/components/dashboard/RaccoltaFerma';
+import SessioneBreve from '@/components/dashboard/SessioneBreve';
 import QuotaNeon from '@/components/dashboard/QuotaNeon';
 import SondaBuongiorno from '@/components/dashboard/SondaBuongiorno';
 import SalutePage from '@/components/dashboard/SalutePage';
@@ -251,6 +252,7 @@ useEffect(() => {
         {/* Sopra il contenuto e su ogni pagina: è un guasto che sta facendo
             perdere dati adesso, non una nota da cercare in un pannello */}
         <RaccoltaFerma snapshots={snapshots} />
+        <SessioneBreve />
         <QuotaNeon />
 
         {renderContent()}
@@ -268,7 +270,7 @@ export default function Home() {
   // Sessione NextAuth ancora valida ma refresh Volvo fallito: senza questo ramo
   // la dashboard resterebbe visibile e vuota, senza modo di recuperare.
   if ((session as any)?.error === 'RefreshTokenError') {
-    return <LoginPage notice="La connessione al tuo Volvo ID è scaduta. Accedi di nuovo per riprendere la sincronizzazione." />;
+    return <LoginPage notice="La connessione al tuo Volvo ID è scaduta. La raccolta dati è ferma finché non accedi di nuovo." />;
   }
 
   return <Dashboard />;

@@ -126,3 +126,20 @@ export async function grantMorto(vin: string): Promise<boolean> {
 export async function cancellaGrantMorto(vin: string): Promise<void> {
   await comando('DEL', `lagom:grant-morto:${vin}`);
 }
+
+// --- Durata della sessione Volvo ----------------------------------------------
+
+/**
+ * Se l'ultimo token di Volvo viene da una sessione breve (vedi sessioneBreve in
+ * volvo-id.ts). Sta in una chiave sua e non fra i token, perché quelli il cron
+ * li copia tali e quali sulla riga UserSession.
+ */
+export async function segnaSessioneBreve(vin: string, breve: boolean): Promise<void> {
+  await comando('SET', `lagom:sessione-breve:${vin}`, breve ? '1' : '0');
+}
+
+/** null = Volvo non l'ha ancora detto. */
+export async function leggiSessioneBreve(vin: string): Promise<boolean | null> {
+  const v = await comando<string | number | null>('GET', `lagom:sessione-breve:${vin}`);
+  return v === null ? null : String(v) === '1';
+}

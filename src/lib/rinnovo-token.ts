@@ -17,13 +17,14 @@
  */
 
 import { prisma } from '@/lib/prisma';
-import { VOLVO_ID_TOKEN, volvoIdBasicAuth } from '@/lib/volvo-id';
+import { rinnovoMorto, sessioneBreve, VOLVO_ID_TOKEN, volvoIdBasicAuth } from '@/lib/volvo-id';
 import {
   aggiungiVin,
   leggiToken,
   prendiLucchettoRinnovo,
   rilasciaLucchettoRinnovo,
   scriviToken,
+  segnaSessioneBreve,
   statoCaldoAttivo,
   type TokenCaldi,
 } from '@/lib/stato-caldo';
@@ -49,12 +50,12 @@ export async function accessTokenValido(userId: string): Promise<EsitoRinnovo> {
 
 /**
  * Il token si chiede a Volvo: stesso schema, chiunque sia il chiamante.
- * null + permanente dice se il grant è morto (4xx) o se è un intoppo.
+ * permanente dice se il grant è morto (invalid_grant) o se è un intoppo.
  */
 async function chiediRinnovo(
   userId: string,
   refreshToken: string
-): Promise<{ ok: true; tokens: TokenCaldi } | { ok: false; permanente: boolean }> {
+): Promise<{ ok: true; tokens: TokenCaldi; breve: boolean | null } | { ok: false; permanente: boolean }> {
   let response: Response;
   try {
     response = await fetch(VOLVO_ID_TOKEN, {
@@ -70,8 +71,14 @@ async function chiediRinnovo(
     return { ok: false, permanente: false };
   }
   if (!response.ok) {
-    const permanente = response.status >= 400 && response.status < 500;
     const detail = await response.text().catch(() => '');
+    let errore: unknown = null;
+    try {
+      errore = JSON.parse(detail)?.error;
+    } catch {
+      // Pagina HTML di un proxy, non una risposta dell'IdP
+    }
+    const permanente = rinnovoMorto(response.status, errore);
     console.error(
       `Rinnovo token fallito per ${userId}: HTTP ${response.status} (permanente=${permanente}) ${detail.slice(0, 300)}`
     );
@@ -80,6 +87,7 @@ async function chiediRinnovo(
   const t = await response.json();
   return {
     ok: true,
+    breve: sessioneBreve(t.refresh_expires_in),
     tokens: {
       accessToken: t.access_token,
       refreshToken: t.refresh_token ?? refreshToken,
@@ -136,6 +144,9 @@ async function accessTokenDaRedis(userId: string): Promise<EsitoRinnovo> {
       console.error(`Rinnovo token: Redis non ha salvato i token di ${userId}, li salvo su Neon:`, err);
       await prisma.userSession.update({ where: { userId }, data: { ...esito.tokens, lastSeen: new Date() } });
     });
+    if (esito.breve !== null) {
+      await segnaSessioneBreve(userId, esito.breve).catch(() => undefined);
+    }
     return { ok: true, ...esito.tokens };
   } finally {
     await rilasciaLucchettoRinnovo(userId);

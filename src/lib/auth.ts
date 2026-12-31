@@ -1,6 +1,8 @@
 import NextAuth from 'next-auth';
 import type { NextAuthConfig } from 'next-auth';
 import {
+  rinnovoMorto,
+  sessioneBreve,
   VOLVO_ID_AUTHORIZATION,
   VOLVO_ID_ISSUER,
   VOLVO_ID_SCOPES,
@@ -13,8 +15,8 @@ import {
 // Volvo ID vuole le credenziali in Basic auth, non nel body: è lo stesso
 // schema usato da /api/volvo-token e dal cron di polling.
 //
-// Un fallimento del refresh non è una cosa sola. Un 4xx significa refresh
-// token revocato o già consumato: permanente, si cura solo rifacendo il login.
+// Un fallimento del refresh non è una cosa sola. invalid_grant significa
+// refresh token scaduto, revocato o già consumato: permanente, si cura solo rifacendo il login.
 // Un 5xx di Volvo ID, un timeout o una risposta non-JSON sono intoppi che
 // passano da soli. Prima confluivano tutti nello stesso RefreshTokenError, e
 // un blip di trenta secondi dell'IdP buttava fuori l'utente con una
@@ -42,7 +44,7 @@ async function refreshAccessToken(refreshToken: string): Promise<RefreshEsito> {
     return { ok: false, permanente: false };
   }
 
-  let tokens: { access_token?: string; refresh_token?: string; expires_in?: number };
+  let tokens: { access_token?: string; refresh_token?: string; expires_in?: number; error?: string };
   try {
     tokens = await response.json();
   } catch {
@@ -51,7 +53,7 @@ async function refreshAccessToken(refreshToken: string): Promise<RefreshEsito> {
   }
 
   if (!response.ok || !tokens.access_token) {
-    const permanente = response.status >= 400 && response.status < 500;
+    const permanente = rinnovoMorto(response.status, tokens.error);
     console.error(`Refresh token fallito (${response.status}, permanente=${permanente}):`, tokens);
     return { ok: false, permanente };
   }
@@ -142,10 +144,12 @@ export const config: NextAuthConfig = {
           // Il login porta token nuovi: Redis, se c'è, va riallineato subito,
           // altrimenti il cron continuerebbe a spendere quelli del grant vecchio
           if (caldo.statoCaldoAttivo()) {
+            const breve = sessioneBreve(account.refresh_expires_in);
             await Promise.all([
               caldo.scriviToken(vin, tokens),
               caldo.aggiungiVin(vin),
               caldo.cancellaGrantMorto(vin),
+              ...(breve === null ? [] : [caldo.segnaSessioneBreve(vin, breve)]),
             ]).catch(err => console.error('Login: Redis non aggiornato:', err));
           }
           // Sessione nel database per il cron job
